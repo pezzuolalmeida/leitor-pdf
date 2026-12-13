@@ -61,7 +61,8 @@ a { color: var(--accent); }
 .reader.justify .pages .p { text-align: justify; }
 .blk { margin: 0; }
 .blk.p { text-indent: 1.4em; }
-.blk.h + .blk.p, .blk.p:first-child { text-indent: 0; }
+.blk.h + .blk.p, .blk.p:first-child, .blk.c + .blk.p { text-indent: 0; }
+.blk.c, .reader.justify .pages .blk.c { text-align: center; text-indent: 0; }
 .blk.h { font-size: 1.3em; line-height: 1.25; font-weight: 600; margin: 1.1em 0 .7em; break-after: avoid; }
 .blk.h:first-child { margin-top: 0; }
 .blk.n { font-size: .78em; line-height: 1.45; color: var(--muted); margin: .6em 0; padding-left: .8em; border-left: 2px solid var(--line); }
@@ -129,3 +130,11 @@ a { color: var(--accent); }
 .toggle input { width: 22px; height: 22px; accent-color: var(--accent); }
 
 .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 60; background: #1E1A16; color: #F5EFE4; padding: 12px 16px; border-radius: 12px; font-size: 14px; max-width: calc(100% - 32px); box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+
+/* ---------- Tradução ---------- */
+.tr-btn.on { background: var(--accent); color: var(--on-accent); }
+.blk.pending { opacity: .5; }
+.text-input { height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); padding: 0 14px; font: inherit; width: 100%; }
+.note-box { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--bg); line-height: 1.5; font-size: 14px; }
+.settings .row .btn { flex: 1; }
+.reader.pdf-mode .range-wrap { visibility: hidden; }

@@ -18,7 +18,7 @@ export async function getBookMeta(id) {
 
 export async function removeBook(id) {
   await update('books', (list = []) => list.filter((b) => b.id !== id));
-  await Promise.all(['file:', 'model:', 'pos:', 'hl:'].map((p) => del(p + id)));
+  await Promise.all(['file:', 'model:', 'pos:', 'hl:', 'tr:'].map((p) => del(p + id)));
 }
 
 export const getFile = (id) => get('file:' + id);
@@ -29,6 +29,8 @@ export const getPos = (id) => get('pos:' + id);
 export const setPos = (id, p) => set('pos:' + id, p);
 export const getHighlights = async (id) => (await get('hl:' + id)) || {};
 export const setHighlights = (id, h) => set('hl:' + id, h);
+export const getTranslation = async (id) => (await get('tr:' + id)) || {};
+export const setTranslation = (id, t) => set('tr:' + id, t);
 
 const DEFAULTS = {
   theme: 'papel',
@@ -45,6 +47,7 @@ const DEFAULTS = {
   voices: {},
   skipNotes: true,
   keepAwake: true,
+  googleKey: '',
 };
 
 export function loadSettings() {

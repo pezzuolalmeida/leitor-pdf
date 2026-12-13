@@ -12,6 +12,7 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 - **Ouvir**: leitura em voz alta com as vozes do Android, destacando a frase lida e virando as páginas sozinha. Tem velocidade, timer e pula chamadas de nota e links.
 - **Destaques e notas**: toque e segure uma frase. Dá para copiar todos em Markdown.
 - **Sumário**, pelo índice do PDF ou pelos títulos encontrados.
+- **Tradução para português** de livros em inglês, com narração em português. Usa o tradutor embutido do Chrome quando existe (grátis, no aparelho; no Android chega com o Chrome 161). Também aceita uma chave do Google Cloud Translation, guardada só no aparelho. A tradução fica salva e é feita uma vez só.
 - **Receber PDFs pelo botão Compartilhar** (WhatsApp, Drive, etc.) e funcionar offline, depois de instalado.
 
 ## Como rodar

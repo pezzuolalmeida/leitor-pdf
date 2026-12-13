@@ -1,8 +1,9 @@
 import { h, icon, toast, sheet } from './ui.js';
 import {
   getBookMeta, getFile, getModel, setModel, getPos, setPos, getHighlights, setHighlights,
-  saveBookMeta, loadSettings, saveSettings,
+  saveBookMeta, loadSettings, saveSettings, getTranslation, setTranslation,
 } from './store.js';
+import { createEngine, builtInStatus, batches } from './translate.js';
 import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION } from './extract.js';
 
 const THEMES = [
@@ -24,15 +25,14 @@ export async function openReader(root, id) {
   const pdfView = h('div', { class: 'pdfview', hidden: true });
   const status = h('div', { class: 'status', 'aria-live': 'polite' });
   const range = h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Posição no livro' });
-  const modeBtn = h('button', { class: 'chip-btn' }, 'PDF original');
+  const trBtn = h('button', { class: 'icon-btn tr-btn', 'aria-label': 'Traduzir para português', 'aria-pressed': 'false', html: icon.translate, hidden: true });
   const listenBtn = h('button', { class: 'listen', 'aria-label': 'Ouvir a partir daqui', html: icon.headphones });
   const top = h('header', { class: 'bar top' },
     h('a', { class: 'icon-btn', href: '#/', 'aria-label': 'Voltar à biblioteca', html: icon.back }),
     h('div', { class: 'title' }, meta.title),
-    modeBtn,
-    h('button', { class: 'icon-btn', 'aria-label': 'Sumário', html: icon.list, onClick: () => openToc() }),
-    h('button', { class: 'icon-btn', 'aria-label': 'Destaques', html: icon.mark, onClick: () => openHighlights() }),
-    h('button', { class: 'icon-btn aa', 'aria-label': 'Texto e luz', onClick: () => openSettings() }, 'Aa'));
+    trBtn,
+    h('button', { class: 'icon-btn aa', 'aria-label': 'Texto e luz', onClick: () => openSettings() }, 'Aa'),
+    h('button', { class: 'icon-btn', 'aria-label': 'Mais opções', html: icon.more, onClick: () => openMore() }));
   const bottom = h('footer', { class: 'bar bottom' }, h('div', { class: 'range-wrap' }, range), listenBtn);
   const audio = buildAudioBar();
   const warm = h('div', { class: 'overlay warm', 'aria-hidden': 'true' });
@@ -67,10 +67,20 @@ export async function openReader(root, id) {
   const cum = [0];
   for (const b of blocks) cum.push(cum[cum.length - 1] + b.text.length + 1);
   const total = cum[cum.length - 1] || 1;
+  // ---------- tradução ----------
+  const foreign = model.lang === 'en';
+  let tr = foreign ? await getTranslation(id) : {};
+  let trOn = false, engine = null, trGen = 0, trSaveTimer = null, chromeFailed = false;
+  const showsTr = (b) => trOn && tr[b] != null;
+  const textOf = (b) => (showsTr(b) ? tr[b] : blocks[b].text);
+  const curLang = () => (trOn ? 'pt-BR' : model.lang);
+  const hlKey = (b, s) => (showsTr(b) ? 't' : '') + b + ':' + s;
+
   const sentCache = new Map();
   const sentences = (b) => {
-    if (!sentCache.has(b)) sentCache.set(b, blocks[b].t === 'p' ? splitSentences(blocks[b].text) : [blocks[b].text]);
-    return sentCache.get(b);
+    const k = (showsTr(b) ? 't' : 'o') + b;
+    if (!sentCache.has(k)) sentCache.set(k, blocks[b].t === 'p' ? splitSentences(textOf(b)) : [textOf(b)]);
+    return sentCache.get(k);
   };
   const sectionOf = (b) => {
     let lo = 0, hi = model.sections.length - 1;
@@ -90,22 +100,28 @@ export async function openReader(root, id) {
     const frag = document.createDocumentFragment();
     blockEls = [];
     for (let b = secStart; b < end; b++) {
-      const blk = blocks[b];
-      const el = document.createElement(blk.t === 'h' ? 'h2' : 'p');
-      el.className = 'blk ' + blk.t;
+      const el = document.createElement(blocks[b].t === 'h' ? 'h2' : 'p');
       el.dataset.b = b;
-      sentences(b).forEach((s, i) => {
-        const sp = document.createElement('span');
-        sp.className = hl[b + ':' + i] ? 's hl' : 's';
-        sp.dataset.s = i;
-        sp.textContent = s;
-        el.append(sp, ' ');
-      });
+      fillBlock(el, b);
       frag.append(el);
       blockEls.push(el);
     }
+    pagesEl.lang = curLang();
     pagesEl.replaceChildren(frag);
     measure();
+    if (trOn && engine) scheduleTranslation();
+  }
+
+  function fillBlock(el, b) {
+    el.className = 'blk ' + blocks[b].t + (blocks[b].c ? ' c' : '') + (trOn && !showsTr(b) ? ' pending' : '');
+    el.replaceChildren();
+    sentences(b).forEach((s, i) => {
+      const sp = document.createElement('span');
+      sp.className = hl[hlKey(b, i)] ? 's hl' : 's';
+      sp.dataset.s = i;
+      sp.textContent = s;
+      el.append(sp, ' ');
+    });
   }
 
   function measure() {
@@ -134,17 +150,37 @@ export async function openReader(root, id) {
     return Math.max(0, Math.floor((r.left - pagesEl.getBoundingClientRect().left + 2) / stride));
   };
 
+  const endColOf = (el) => {
+    const rs = el.getClientRects();
+    const r = rs[rs.length - 1];
+    if (!r) return 0;
+    return Math.max(0, Math.floor((r.left - pagesEl.getBoundingClientRect().left + 2) / stride));
+  };
+
+  // Primeiro bloco visível na página: o primeiro que termina nesta página ou depois.
   function topBlock() {
     if (!blockEls.length) return 0;
     let lo = 0, hi = blockEls.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (colOf(blockEls[m]) <= page) lo = m; else hi = m - 1; }
+    while (lo < hi) { const m = (lo + hi) >> 1; if (endColOf(blockEls[m]) >= page) hi = m; else lo = m + 1; }
     return secStart + lo;
+  }
+
+  // Âncora estável: a primeira frase que COMEÇA nesta página (usada para salvar e reposicionar).
+  function anchor() {
+    for (let i = Math.max(0, topBlock() - secStart); i < blockEls.length; i++) {
+      for (const sp of blockEls[i].querySelectorAll('.s')) {
+        const c = colOf(sp);
+        if (c === page) return { b: secStart + i, s: +sp.dataset.s };
+        if (c > page) break;
+      }
+    }
+    return firstSentenceOnPage();
   }
 
   function firstSentenceOnPage() {
     const b = topBlock();
     const spans = blockEls[b - secStart]?.querySelectorAll('.s') || [];
-    for (const sp of spans) if (colOf(sp) >= page) return { b, s: +sp.dataset.s };
+    for (const sp of spans) if (endColOf(sp) >= page) return { b, s: +sp.dataset.s };
     return { b: Math.min(b + 1, blocks.length - 1), s: 0 };
   }
 
@@ -174,7 +210,7 @@ export async function openReader(root, id) {
     range.value = Math.round(pct * 1000);
     const left = pageCount - 1 - page;
     const rest = left === 0 ? 'fim do capítulo' : left === 1 ? '1 pág. até o fim do capítulo' : `${left} págs. até o fim do capítulo`;
-    status.textContent = `${Math.round(pct * 100)}% · pág. ${blocks[b]?.page ?? 1} do PDF · ${rest}`;
+    status.textContent = `${trOn ? 'Em português · ' : ''}${Math.round(pct * 100)}% · pág. ${blocks[b]?.page ?? 1} do PDF · ${rest}`;
   }
 
   let saveTimer = null;
@@ -182,8 +218,8 @@ export async function openReader(root, id) {
     clearTimeout(saveTimer);
     saveTimer = null;
     if (disposed || mode !== 'livro' || !blocks.length || !pagesEl.isConnected) return;
-    const b = topBlock();
-    setPos(id, { b });
+    const { b, s } = anchor();
+    setPos(id, { b, s, tr: showsTr(b) });
     saveBookMeta({ id, progress: cum[b] / total, openedAt: Date.now() });
   }
   function savePosSoon() {
@@ -216,9 +252,9 @@ export async function openReader(root, id) {
     warm.style.opacity = (effectiveWarm() / 100) * 0.32;
     dim.style.opacity = (S.dim / 100) * 0.6;
     if (relayout && sec >= 0 && mode === 'livro') {
-      const b = topBlock();
+      const a = anchor();
       measure();
-      showBlock(b);
+      showBlock(a.b, a.s);
     }
   }
 
@@ -230,7 +266,16 @@ export async function openReader(root, id) {
     longPressed = false;
     const sp = e.target.closest?.('.s');
     clearTimeout(pressTimer);
-    if (sp) pressTimer = setTimeout(() => { longPressed = true; sentenceMenu(sp); }, 480);
+    if (sp) {
+      const bb = sp.closest('.blk').dataset.b, ss = sp.dataset.s;
+      pressTimer = setTimeout(() => {
+        // a tradução pode ter redesenhado o parágrafo nesse meio tempo
+        const cur = sp.isConnected ? sp : pagesEl.querySelector(`.blk[data-b="${bb}"] .s[data-s="${ss}"]`);
+        if (!cur) return;
+        longPressed = true;
+        sentenceMenu(cur);
+      }, 480);
+    }
   });
   viewport.addEventListener('pointermove', (e) => {
     if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) clearTimeout(pressTimer);
@@ -263,29 +308,34 @@ export async function openReader(root, id) {
   let resizeTimer = null;
   const onResize = () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (mode === 'livro' && sec >= 0) { const b = topBlock(); measure(); showBlock(b); } }, 150);
+    resizeTimer = setTimeout(() => { if (mode === 'livro' && sec >= 0) { const a = anchor(); measure(); showBlock(a.b, a.s); } }, 150);
   };
   window.addEventListener('resize', onResize);
 
   // ---------- destaques ----------
   function sentenceMenu(sp) {
     const b = +sp.closest('.blk').dataset.b, s = +sp.dataset.s;
-    const key = b + ':' + s;
+    const key = hlKey(b, s);
     const text = sentences(b)[s];
+    const translated = showsTr(b);
     const close = sheet('Trecho', h('div', { class: 'menu' },
       h('blockquote', { class: 'quote' }, text),
       h('button', { class: 'menu-item', onClick: async () => {
-        if (hl[key]) { delete hl[key]; sp.classList.remove('hl'); } else { hl[key] = { b, s, text, at: Date.now() }; sp.classList.add('hl'); }
+        if (hl[key]) { delete hl[key]; sp.classList.remove('hl'); } else { hl[key] = { b, s, text, at: Date.now(), tr: translated }; sp.classList.add('hl'); }
         await setHighlights(id, hl); close();
       } }, hl[key] ? 'Remover destaque' : 'Destacar'),
       h('button', { class: 'menu-item', onClick: async () => {
         const note = prompt('Sua nota sobre este trecho:', hl[key]?.note || '');
         if (note == null) return;
-        hl[key] = { ...(hl[key] || { b, s, text, at: Date.now() }), note: note.trim() };
+        hl[key] = { ...(hl[key] || { b, s, text, at: Date.now(), tr: translated }), note: note.trim() };
         sp.classList.add('hl');
         await setHighlights(id, hl); close();
       } }, hl[key]?.note ? 'Editar nota' : 'Adicionar nota'),
       h('button', { class: 'menu-item', onClick: () => { close(); narr.play(b, s); } }, 'Ouvir daqui'),
+      translated ? h('button', { class: 'menu-item', onClick: () => {
+        close();
+        sheet('Original em inglês', h('div', { class: 'menu' }, h('blockquote', { class: 'quote', lang: model.lang }, blocks[b].text)));
+      } }, 'Ver o original em inglês') : null,
       h('button', { class: 'menu-item', onClick: async () => {
         await navigator.clipboard?.writeText(text).catch(() => {}); toast('Trecho copiado'); close();
       } }, 'Copiar')));
@@ -297,7 +347,7 @@ export async function openReader(root, id) {
     const close = sheet('Destaques', items.length
       ? h('div', { class: 'menu' },
           h('button', { class: 'btn', onClick: async () => { await navigator.clipboard?.writeText(toMd()).catch(() => {}); toast('Destaques copiados em Markdown'); } }, 'Copiar todos (para Notion, Obsidian…)'),
-          items.map((i) => h('button', { class: 'hl-item', onClick: () => { close(); setMode('livro'); showBlock(i.b, i.s); } },
+          items.map((i) => h('button', { class: 'hl-item', onClick: () => { close(); setMode('livro'); showBlock(i.b, !!i.tr === showsTr(i.b) ? i.s : null); } },
             h('span', { class: 'hl-text' }, i.text),
             i.note ? h('span', { class: 'hl-note' }, i.note) : null,
             h('span', { class: 'muted' }, `pág. ${blocks[i.b]?.page ?? '?'} do PDF`))))
@@ -362,7 +412,7 @@ export async function openReader(root, id) {
     if (m === 'pdf') {
       const b = topBlock();
       mode = 'pdf';
-      modeBtn.textContent = 'Modo livro';
+      app.classList.add('pdf-mode');
       viewport.hidden = true; pdfView.hidden = false;
       await buildPdfView();
       const target = pdfView.querySelector(`[data-p="${blocks[b]?.page || 1}"]`);
@@ -371,14 +421,24 @@ export async function openReader(root, id) {
     } else {
       const p = currentPdfPage();
       mode = 'livro';
-      modeBtn.textContent = 'PDF original';
+      app.classList.remove('pdf-mode');
       pdfView.hidden = true; viewport.hidden = false;
       const b = blocks.findIndex((x) => x.page >= p);
       measure();
       showBlock(b < 0 ? 0 : b);
     }
   }
-  modeBtn.addEventListener('click', () => setMode(mode === 'livro' ? 'pdf' : 'livro'));
+
+  function openMore() {
+    const item = (label, ic, fn) => h('button', { class: 'menu-item', onClick: () => { close(); fn(); } }, h('span', { html: ic }), label);
+    const close = sheet('Opções', h('div', { class: 'menu' },
+      item('Sumário', icon.list, openToc),
+      item('Destaques e notas', icon.mark, openHighlights),
+      mode === 'livro'
+        ? item('Ver PDF original', icon.file, () => setMode('pdf'))
+        : item('Voltar ao modo livro', icon.book, () => setMode('livro')),
+      foreign ? item('Tradução', icon.translate, openTranslateSheet) : null));
+  }
 
   async function buildPdfView() {
     if (pdfBuilt) return;
@@ -430,8 +490,9 @@ export async function openReader(root, id) {
     const RATES = [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2];
     const voice = () => {
       const voices = speechSynthesis.getVoices();
-      const want = S.voices?.[model.lang];
-      const pref = model.lang === 'en' ? 'en' : 'pt-br';
+      const lang = curLang();
+      const want = S.voices?.[lang];
+      const pref = lang === 'en' ? 'en' : 'pt-br';
       return voices.find((v) => v.voiceURI === want)
         || voices.find((v) => v.lang.replace('_', '-').toLowerCase() === pref)
         || voices.find((v) => v.lang.toLowerCase().startsWith(pref.slice(0, 2)))
@@ -468,6 +529,13 @@ export async function openReader(root, id) {
       for (;;) {
         if (N.b >= blocks.length) { stop(); toast('Fim do livro'); return; }
         if (S.skipNotes && blocks[N.b].t === 'n') { N.b++; N.s = 0; N.chunk = 0; continue; }
+        if (trOn && !showsTr(N.b)) {
+          const my = N.token;
+          ensureTranslated(N.b, Math.min(blocks.length, N.b + 12), trGen)
+            .then(() => { if (my === N.token) speak(); })
+            .catch(() => stop());
+          return;
+        }
         const sents = sentences(N.b);
         if (N.s >= sents.length) { N.b++; N.s = 0; N.chunk = 0; continue; }
         const parts = chunks(speechText(sents[N.s]));
@@ -475,7 +543,7 @@ export async function openReader(root, id) {
         follow();
         const u = new SpeechSynthesisUtterance(parts[N.chunk]);
         const v = voice();
-        if (v) { u.voice = v; u.lang = v.lang; } else u.lang = model.lang === 'en' ? 'en-US' : 'pt-BR';
+        if (v) { u.voice = v; u.lang = v.lang; } else u.lang = curLang() === 'en' ? 'en-US' : 'pt-BR';
         u.rate = S.rate;
         const my = ++N.token;
         const advance = () => { if (my !== N.token || !N.playing) return; N.chunk++; speak(); };
@@ -546,6 +614,8 @@ export async function openReader(root, id) {
       close: () => { stop(); N.speaking?.classList.remove('speaking'); app.classList.remove('listening'); },
       relock: () => { if (N.playing && document.visibilityState === 'visible') lockScreen(); },
       isPlaying: () => N.playing,
+      restart: () => { if (N.playing) play(N.b, 0); },
+      refollow: () => follow(),
     };
   }
 
@@ -569,6 +639,142 @@ export async function openReader(root, id) {
   const onVis = () => narr.relock();
   document.addEventListener('visibilitychange', onVis);
 
+  // ---------- tradução: funcionamento ----------
+  function saveTrSoon() {
+    clearTimeout(trSaveTimer);
+    trSaveTimer = setTimeout(() => setTranslation(id, tr), 800);
+  }
+
+  function updateTrBtn() {
+    trBtn.hidden = !foreign;
+    trBtn.classList.toggle('on', trOn);
+    trBtn.setAttribute('aria-pressed', trOn ? 'true' : 'false');
+    trBtn.setAttribute('aria-label', trOn ? 'Mostrar o original em inglês' : 'Traduzir para português');
+  }
+
+  async function ensureEngine() {
+    if (engine) return engine;
+    try {
+      engine = await createEngine({
+        source: model.lang,
+        googleKey: S.googleKey,
+        onDownload: (p) => { status.textContent = `Baixando o tradutor do Chrome… ${Math.round(p * 100)}%`; },
+      });
+    } catch (err) {
+      console.error(err);
+      chromeFailed = true;
+      engine = null;
+    }
+    return engine;
+  }
+
+  // Traduz os blocos [from, to) que faltam. O primeiro lote é pequeno para a página aparecer logo.
+  async function ensureTranslated(from, to, gen) {
+    const items = [];
+    for (let b = from; b < to; b++) if (tr[b] == null && blocks[b].text.trim()) items.push({ b, text: blocks[b].text });
+    if (!items.length) return;
+    let first = [], size = 0;
+    while (items.length && (first.length === 0 || size + items[0].text.length < 1500)) { size += items[0].text.length; first.push(items.shift()); }
+    for (const batch of [first, ...batches(items)]) {
+      if (gen !== trGen || !trOn || disposed) return;
+      const out = await engine.translate(batch.map((i) => i.text));
+      if (gen !== trGen || !trOn || disposed) return;
+      batch.forEach((it, k) => { tr[it.b] = (out[k] || '').trim() || blocks[it.b].text; });
+      applyTranslated(batch.map((i) => i.b));
+      saveTrSoon();
+    }
+  }
+
+  function applyTranslated(bs) {
+    if (mode !== 'livro') return;
+    const visible = bs.filter((b) => b >= secStart && b < secStart + blockEls.length);
+    if (!visible.length) return;
+    const a = anchor();
+    const before = blockEls[a.b - secStart]?.querySelectorAll('.s').length || 1;
+    for (const b of visible) fillBlock(blockEls[b - secStart], b);
+    measure();
+    if (narr.isPlaying()) { narr.refollow(); return; }
+    // se o parágrafo da página mudou de idioma, vai para a frase equivalente
+    const after = sentences(a.b).length;
+    showBlock(a.b, visible.includes(a.b) ? Math.min(after - 1, Math.round((a.s * after) / before)) : a.s);
+  }
+
+  let trTimer = null;
+  function scheduleTranslation() {
+    clearTimeout(trTimer);
+    trTimer = setTimeout(runTranslation, 30);
+  }
+  async function runTranslation() {
+    const gen = ++trGen;
+    const b0 = topBlock();
+    const sEnd = model.sections[sec + 1] ?? blocks.length;
+    const nextEnd = model.sections[sec + 2] ?? blocks.length;
+    try {
+      await ensureTranslated(b0, sEnd, gen);
+      await ensureTranslated(secStart, b0, gen);
+      await ensureTranslated(sEnd, nextEnd, gen); // adianta o próximo capítulo
+    } catch (err) {
+      if (gen !== trGen) return;
+      console.error(err);
+      const why = err.status === 400 || err.status === 403 ? 'confira a chave do Google em Opções › Tradução' : err.message;
+      toast('A tradução parou: ' + why, 6000);
+    }
+  }
+
+  async function setTranslated(on) {
+    if (on && !engine) {
+      trBtn.disabled = true;
+      status.textContent = 'Preparando o tradutor…';
+      const ok = await ensureEngine();
+      trBtn.disabled = false;
+      updateStatus();
+      if (!ok) { openTranslateSheet(); return; }
+    }
+    trGen++;
+    saveBookMeta({ id, translated: on });
+    if (!(mode === 'livro' && sec >= 0)) trOn = on;
+    if (mode === 'livro' && sec >= 0) {
+      const a = anchor();
+      const before = sentences(a.b).length;
+      trOn = on;
+      renderSection(sec);
+      const after = sentences(a.b).length;
+      showBlock(a.b, Math.min(after - 1, Math.round((a.s * after) / before)));
+    }
+    updateTrBtn();
+    updateStatus();
+    narr.restart();
+  }
+  trBtn.addEventListener('click', () => setTranslated(!trOn));
+
+  async function openTranslateSheet() {
+    const st = chromeFailed ? 'unavailable' : await builtInStatus(model.lang);
+    const chromeOk = st !== 'unavailable';
+    const keyInput = h('input', { type: 'password', class: 'text-input', id: 'gkey', autocomplete: 'off', placeholder: 'Cole aqui a chave (AIza…)', value: S.googleKey || '' });
+    const close = sheet('Tradução para português', h('div', { class: 'settings' },
+      h('p', { class: 'note-box' }, chromeOk
+        ? 'O tradutor do Chrome está disponível neste aparelho: é grátis, não precisa de chave e funciona sem mandar o livro para fora.'
+        : chromeFailed
+          ? 'O tradutor grátis do Chrome existe neste navegador, mas não respondeu agora (pode faltar espaço ou internet para baixar o idioma). Tente de novo mais tarde.'
+          : 'O tradutor grátis do Chrome (que roda no próprio aparelho, sem chave) ainda não chegou a este navegador. No Android, ele vem com o Chrome 161. Quando chegar, o app passa a usá-lo sozinho.'),
+      chromeOk ? null : h('div', { class: 'settings' },
+        h('p', { class: 'muted' }, 'Enquanto isso, você pode usar uma chave do Google Cloud Translation. Os primeiros 500 mil caracteres de cada mês são gratuitos (mais ou menos um livro). A chave fica só neste aparelho.'),
+        h('label', { class: 'slider', for: 'gkey' }, h('span', {}, 'Chave do Google'), keyInput),
+        h('a', { href: 'https://cloud.google.com/translate/docs/setup', target: '_blank', rel: 'noopener' }, 'Como conseguir a chave (site do Google)'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn', onClick: () => { S.googleKey = ''; saveSettings(S); engine = null; keyInput.value = ''; toast('Chave removida'); } }, 'Remover chave'),
+          h('button', { class: 'btn primary', onClick: () => {
+            S.googleKey = keyInput.value.trim();
+            saveSettings(S);
+            engine = null;
+            close();
+            if (S.googleKey) setTranslated(true);
+          } }, 'Salvar e traduzir'))),
+      chromeOk ? h('button', { class: 'btn primary', onClick: () => { close(); setTranslated(!trOn); } }, trOn ? 'Mostrar o original' : 'Traduzir este livro') : null,
+      h('p', { class: 'muted' }, 'A tradução de cada parágrafo é guardada no aparelho, então só é feita uma vez.')));
+  }
+  updateTrBtn();
+
   // ---------- início ----------
   await document.fonts?.ready;
   applySettings(false);
@@ -577,13 +783,22 @@ export async function openReader(root, id) {
     await setMode('pdf');
   } else {
     const pos = await getPos(id);
-    renderSection(sectionOf(pos?.b || 0));
-    showBlock(pos?.b || 0);
+    // retoma em português se o livro estava traduzido e o tradutor pode iniciar sem toque
+    if (foreign && meta.translated && (S.googleKey || (await builtInStatus(model.lang)) === 'available') && (await ensureEngine())) {
+      trOn = true;
+      updateTrBtn();
+    }
+    const pb = Math.min(pos?.b || 0, Math.max(0, blocks.length - 1));
+    renderSection(sectionOf(pb));
+    // a frase só vale se o livro reabriu no mesmo idioma em que foi salvo
+    showBlock(pb, pos && !!pos.tr === showsTr(pb) ? pos.s : null);
   }
 
   return () => {
     if (saveTimer) savePosNow();
+    if (trSaveTimer) { clearTimeout(trSaveTimer); setTranslation(id, tr); }
     disposed = true;
+    engine?.destroy?.();
     narr.stop();
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVis);

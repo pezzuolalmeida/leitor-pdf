@@ -5,7 +5,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-export const MODEL_VERSION = 4;
+export const MODEL_VERSION = 7;
 
 export async function loadPdf(blob) {
   const data = new Uint8Array(await blob.arrayBuffer());
@@ -35,7 +35,8 @@ function readPage(items, W, H) {
   for (const it of items) {
     if (typeof it.str !== 'string' || !it.str) continue;
     const [a, b, c, d, e, f] = it.transform;
-    if (Math.abs(b) > Math.abs(a) * 0.2 || Math.abs(c) > Math.abs(d) * 0.2) continue; // texto girado
+    // texto girado (rotação mexe em b e c juntos); itálico só inclina (c), e esse fica
+    if (Math.abs(b) > Math.abs(a) * 0.2) continue;
     const size = Math.abs(d) || Math.hypot(c, d) || it.height || 10;
     its.push({ x: e, y: f, w: it.width, size, str: it.str });
   }
@@ -177,17 +178,26 @@ export async function extractBook(pdf, onProgress) {
     notes = [];
   };
 
-  for (const pg of pages) {
-    const segs = pg.segs.filter((s) => !isJunk(s, pg));
-    // margens de cada coluna nesta página
+  // margens de cada coluna em cada página
+  const pageBounds = pages.map((pg) => {
     const bounds = {};
-    for (const s of segs) {
+    for (const s of pg.segs) {
       if (s.text.length < 30 || Math.abs(s.size - body) > 1) continue;
       const b = (bounds[s.col] ||= { l: Infinity, r: -Infinity });
       b.l = Math.min(b.l, s.x); b.r = Math.max(b.r, s.x2);
     }
+    return bounds;
+  });
+  // margens típicas do livro, para páginas sem linhas longas (créditos, dedicatória…)
+  const med = (arr) => { const a = arr.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
+  const typL = med(pageBounds.map((b) => b.F?.l)), typR = med(pageBounds.map((b) => b.F?.r));
+
+  for (const [pi, pg] of pages.entries()) {
+    const segs = pg.segs.filter((s) => !isJunk(s, pg));
+    const bounds = pageBounds[pi];
     for (const s of segs) {
-      const b = bounds[s.col] || { l: s.x, r: s.x2 };
+      const b = bounds[s.col]
+        || (s.col === 'F' && typL != null && typR > typL ? { l: typL, r: typR } : { l: pg.W * 0.1, r: pg.W * 0.9 });
       const center = (s.x + s.x2) / 2;
       const isCaps = s.text.length >= 4 && s.text.length < 60 && s.text === s.text.toUpperCase() && /[A-ZÀ-Ý]{3}/.test(s.text);
       const centered = Math.abs(center - pg.W / 2) < pg.W * 0.08 && s.x > b.l + body * 2;
@@ -217,18 +227,24 @@ export async function extractBook(pdf, onProgress) {
         const samePlace = prev.page === pg.n && prev.col === s.col;
         const indented = s.x > b.l + body * 0.8 && s.x < b.l + body * 6;
         const prevShort = prev.x2 < prev.r - body * 3;
+        const curShort = s.x2 < b.r - body * 3;
         if (samePlace) {
           const gap = prev.y - s.y;
           if (gap > lineGap * 1.5 || gap < 0) fresh = true;
           else if (indented) fresh = true;
           else if (prevShort && endsSentence(prev.text)) fresh = true;
+          else if (prevShort && curShort) fresh = true; // linhas curtas seguidas: lista, créditos, endereço
+          else if (prev.centered && centered) fresh = true;
         } else {
-          fresh = endsSentence(prev.text) && (indented || prevShort);
+          // a página anterior terminou bem antes do fim (créditos, fim de capítulo): é outro parágrafo
+          const endedEarly = prev.y > prev.H * 0.3;
+          fresh = endedEarly || (endsSentence(prev.text) && (indented || prevShort));
         }
       }
       if (fresh) { close(); para = { t: 'p', text: '', page: pg.n }; }
       pushText(para, s.text);
-      prev = { page: pg.n, col: s.col, y: s.y, x2: s.x2, r: b.r, text: s.text };
+      if (fresh || !para.text) para.c = centered; else if (!centered) para.c = false;
+      prev = { page: pg.n, col: s.col, y: s.y, x2: s.x2, r: b.r, text: s.text, centered, H: pg.H };
     }
   }
   close();

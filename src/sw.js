@@ -37,8 +37,8 @@ self.addEventListener('fetch', (e) => {
 
   if (e.request.method !== 'GET') return;
   if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).catch(() => caches.match(new URL('./', self.registration.scope).href)));
+    e.respondWith(fetch(e.request).catch(() => caches.match(new URL('./', self.registration.scope).href, { ignoreVary: true })));
     return;
   }
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+  e.respondWith(caches.match(e.request, { ignoreVary: true }).then((hit) => hit || fetch(e.request)));
 });
