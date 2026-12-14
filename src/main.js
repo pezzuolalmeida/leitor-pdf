@@ -8,7 +8,8 @@ import '@fontsource/inter/latin-600.css';
 import './styles.css';
 import { renderLibrary, importFiles } from './library.js';
 import { openReader } from './reader.js';
-import { toast } from './ui.js';
+import { toast, closeAllSheets, applyTheme } from './ui.js';
+import { loadSettings } from './store.js';
 
 const root = document.getElementById('app');
 let dispose = null;
@@ -16,8 +17,10 @@ let routing = Promise.resolve();
 
 function route() {
   routing = routing.then(async () => {
+    closeAllSheets();
     dispose?.();
     dispose = null;
+    applyTheme(loadSettings().theme);
     const m = location.hash.match(/^#\/ler\/([\w-]+)/);
     if (m) dispose = await openReader(root, m[1]);
     else await renderLibrary(root);

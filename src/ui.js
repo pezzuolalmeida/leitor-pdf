@@ -35,6 +35,7 @@ export const icon = {
   file: svg('<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>'),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
   translate: svg('<path d="M4 5h9M8.5 3v2M6 9c1.4 2.6 3.6 4.6 6.5 5.8M11 5c-.8 4-3.2 7.6-7 9.5"/><path d="M13.5 21l3.8-9 3.8 9M14.8 18h5"/>'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
   moon: svg('<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/>'),
 };
 
@@ -44,16 +45,51 @@ export function toast(msg, ms = 2600) {
   setTimeout(() => t.remove(), ms);
 }
 
+// Painéis: o gesto/botão "voltar" do Android fecha o painel aberto, em vez de sair da tela.
+const openSheets = [];
+let ignorePop = false;
+window.addEventListener('popstate', () => {
+  if (ignorePop) { ignorePop = false; return; }
+  openSheets[openSheets.length - 1]?.(true);
+});
+
+export function closeAllSheets() {
+  while (openSheets.length) openSheets[openSheets.length - 1](true, true);
+}
+
 export function sheet(title, body, { onClose } = {}) {
-  const close = () => { wrap.remove(); onClose?.(); };
+  if (!history.state?.sheet) history.pushState({ ...(history.state || {}), sheet: true }, '');
+  const close = (fromBack = false, silent = false) => {
+    if (!wrap.isConnected) return;
+    wrap.remove();
+    openSheets.splice(openSheets.indexOf(close), 1);
+    onClose?.();
+    if (silent) return;
+    if (fromBack) {
+      if (openSheets.length) history.pushState({ sheet: true }, '');
+      return;
+    }
+    // fechou pelo X: tira a entrada extra do histórico, se nenhum outro painel abriu logo em seguida
+    setTimeout(() => {
+      if (!openSheets.length && history.state?.sheet) { ignorePop = true; history.back(); }
+    }, 0);
+  };
   const openedAt = Date.now();
   // o "clique" que o celular gera ao soltar um toque longo não deve fechar o painel recém-aberto
   const wrap = h('div', { class: 'sheet-wrap', onClick: (e) => { if (e.target === wrap && Date.now() - openedAt > 600) close(); } },
     h('section', { class: 'sheet', role: 'dialog', 'aria-label': title },
       h('div', { class: 'sheet-head' },
         h('h2', {}, title),
-        h('button', { class: 'icon-btn', 'aria-label': 'Fechar', html: icon.close, onClick: close })),
+        h('button', { class: 'icon-btn', 'aria-label': 'Fechar', html: icon.close, onClick: () => close() })),
       body));
   document.body.append(wrap);
-  return close;
+  openSheets.push(close);
+  return () => close();
+}
+
+// Tema também na biblioteca, e a barra do sistema na mesma cor.
+const THEME_BG = { papel: '#F5EFE4', sepia: '#EBDDC3', noite: '#121212', eink: '#ECECE7' };
+export function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_BG[theme] || THEME_BG.papel);
 }

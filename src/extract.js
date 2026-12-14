@@ -5,7 +5,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-export const MODEL_VERSION = 7;
+export const MODEL_VERSION = 15;
 
 export async function loadPdf(blob) {
   const data = new Uint8Array(await blob.arrayBuffer());
@@ -29,8 +29,57 @@ const SUP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶',
 const fixText = (s) => s.replace(/[ﬀ-ﬆ]/g, (c) => LIG[c] || c).replace(/\s+/g, ' ');
 const toSup = (d) => d.replace(/\d/g, (c) => SUP[c]);
 
+// ---------- 0. Figuras e tabelas: onde a página tem imagens ou desenhos ----------
+const PAINT = new Set(['stroke', 'closeStroke', 'fill', 'eoFill', 'fillStroke', 'eoFillStroke', 'closeFillStroke', 'closeEOFillStroke'].map((k) => pdfjs.OPS[k]));
+const IMAGES = new Set(['paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject'].map((k) => pdfjs.OPS[k]));
+
+function drawingBoxes(ops, W, H) {
+  if (!ops) return [];
+  const { fnArray, argsArray } = ops;
+  const O = pdfjs.OPS;
+  let m = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  const mul = (m, t) => [m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3], m[0] * t[4] + m[2] * t[5] + m[4], m[1] * t[4] + m[3] * t[5] + m[5]];
+  const box = (x0, y0, x1, y1) => {
+    const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  };
+  const out = [];
+  for (let i = 0; i < fnArray.length; i++) {
+    const fn = fnArray[i], a = argsArray[i];
+    if (fn === O.save) stack.push(m);
+    else if (fn === O.restore) m = stack.pop() || m;
+    else if (fn === O.transform) m = mul(m, a);
+    else if (fn === O.paintFormXObjectBegin) { stack.push(m); if (a?.[0]) m = mul(m, a[0]); }
+    else if (fn === O.paintFormXObjectEnd) m = stack.pop() || m;
+    else if (IMAGES.has(fn)) out.push(box(0, 0, 1, 1));
+    else if (fn === O.constructPath && PAINT.has(fnArray[i + 1])) {
+      const mm = a?.[2];
+      if (mm && Number.isFinite(mm[0])) out.push(box(mm[0], mm[1], mm[2], mm[3]));
+    }
+  }
+  // fundo da página inteira não conta
+  const boxes = out.filter((b) => !(b.x1 - b.x0 > W * 0.85 && b.y1 - b.y0 > H * 0.8) && (b.x1 - b.x0 > 1 || b.y1 - b.y0 > 1));
+  // junta desenhos próximos (barras de um gráfico, linhas de uma tabela)
+  const regions = [];
+  for (const b of boxes) {
+    let r = { ...b };
+    for (let k = regions.length - 1; k >= 0; k--) {
+      const q = regions[k];
+      if (r.x0 - 8 < q.x1 && q.x0 - 8 < r.x1 && r.y0 - 8 < q.y1 && q.y0 - 8 < r.y1) {
+        r = { x0: Math.min(r.x0, q.x0), y0: Math.min(r.y0, q.y0), x1: Math.max(r.x1, q.x1), y1: Math.max(r.y1, q.y1) };
+        regions.splice(k, 1);
+        k = regions.length; // recomeça: a região cresceu
+      }
+    }
+    regions.push(r);
+  }
+  return regions.filter((r) => r.x1 - r.x0 >= W * 0.15 && r.y1 - r.y0 >= H * 0.04 && r.y0 < H * 0.93 && r.y1 > H * 0.07);
+}
+
 // ---------- 1. Linhas e segmentos de uma página ----------
-function readPage(items, W, H) {
+function readPage(items, W, H, ops) {
   const its = [];
   for (const it of items) {
     if (typeof it.str !== 'string' || !it.str) continue;
@@ -59,9 +108,14 @@ function readPage(items, W, H) {
     let cur = null;
     for (const it of line.items) {
       const end = cur ? cur.x2 : null;
-      if (!cur || it.x - end > line.size * 1.2) {
+      // corte de coluna: espaço grande perto do meio da página, ou enorme em qualquer lugar (tabelas).
+      // Espaço largo de texto justificado numa coluna estreita não é corte.
+      const gap = cur ? it.x - end : 0;
+      const nearMiddle = cur && end < W * 0.62 && it.x > W * 0.38;
+      if (!cur || (gap > line.size * 1.2 && nearMiddle) || gap > line.size * 3) {
         if (cur) segs.push(cur);
-        cur = { x: it.x, x2: it.x + it.w, y: line.y, size: line.size, text: '' };
+        // tamanho do próprio trecho: a mesma altura pode ter um título na outra coluna
+        cur = { x: it.x, x2: it.x + it.w, y: it.y, size: it.size, text: '' };
       } else if (it.x - end > line.size * 0.15 && !cur.text.endsWith(' ') && !it.str.startsWith(' ')) {
         cur.text += ' ';
       }
@@ -70,17 +124,35 @@ function readPage(items, W, H) {
       if (cur.text && it.size < line.size * 0.78 && /^\s*\d{1,3}\s*$/.test(t)) cur.text += toSup(t.trim());
       else cur.text += t;
       cur.x2 = Math.max(cur.x2, it.x + it.w);
+      if (it.size > cur.size && it.str.trim().length > 1) { cur.size = it.size; cur.y = it.y; }
     }
     if (cur) segs.push(cur);
   }
   for (const s of segs) s.text = fixText(s.text).trim();
-  const kept = segs.filter((s) => s.text);
+  let kept = segs.filter((s) => s.text);
+
+  // Figuras: o texto de dentro (rótulos, células de tabela) vira parte da imagem.
+  // Uma caixa cheia de texto corrido é um quadro de texto, não figura: fica como texto.
+  const inside = (s, r) => { const cx = (s.x + s.x2) / 2; return cx > r.x0 - 2 && cx < r.x1 + 2 && s.y > r.y0 - 2 && s.y < r.y1 + 2; };
+  const figs = [];
+  for (const r of drawingBoxes(ops, W, H)) {
+    const txt = kept.filter((s) => inside(s, r));
+    if (txt.filter((s) => s.text.length > 50).length >= 3) continue;
+    figs.push(r);
+    kept = kept.filter((s) => !inside(s, r));
+  }
+  for (const r of figs) {
+    const seg = { fig: true, box: [r.x0, r.y0, r.x1, r.y1], x: r.x0, x2: r.x1, y: r.y1, size: 0, text: '' };
+    const at = kept.findIndex((s) => s.y < r.y1);
+    kept.splice(at < 0 ? kept.length : at, 0, seg);
+  }
 
   // Colunas: só reordena se a página tiver de fato duas colunas.
   const mid = W / 2;
   for (const s of kept) {
-    if (s.x2 <= mid + W * 0.03) s.col = 'L';
-    else if (s.x >= mid - W * 0.03) s.col = 'R';
+    // primeiro onde o trecho começa: um pedaço curto no início da coluna direita é da direita
+    if (s.x >= mid - W * 0.03) s.col = 'R';
+    else if (s.x2 <= mid + W * 0.03) s.col = 'L';
     else s.col = 'F';
   }
   const nL = kept.filter((s) => s.col === 'L' && s.text.length > 15).length;
@@ -108,7 +180,8 @@ export async function extractBook(pdf, onProgress) {
     const page = await pdf.getPage(p);
     const vp = page.getViewport({ scale: 1 });
     const tc = await page.getTextContent();
-    const pg = readPage(tc.items, vp.width, vp.height);
+    const ops = await page.getOperatorList().catch(() => null);
+    const pg = readPage(tc.items, vp.width, vp.height, ops);
     pg.n = p;
     pages.push(pg);
     page.cleanup();
@@ -121,6 +194,7 @@ export async function extractBook(pdf, onProgress) {
   // Tamanho de letra do corpo do texto (mediana ponderada pelo tamanho do texto).
   const hist = new Map();
   for (const pg of pages) for (const s of pg.segs) {
+    if (s.fig) continue;
     const k = Math.round(s.size * 2) / 2;
     hist.set(k, (hist.get(k) || 0) + s.text.length);
   }
@@ -133,9 +207,10 @@ export async function extractBook(pdf, onProgress) {
   for (const pg of pages) {
     const seenM = new Set(), seenA = new Set();
     for (const s of pg.segs) {
+      if (s.fig) continue;
       const k = norm(s.text);
       if (s.y > pg.H * 0.9 || s.y < pg.H * 0.1) seenM.add(k);
-      if (s.text.length < 70) seenA.add(k);
+      if (s.text.length < 70) seenA.add(k + '@' + Math.round((s.y / pg.H) * 40));
     }
     for (const k of seenM) marginCount.set(k, (marginCount.get(k) || 0) + 1);
     for (const k of seenA) anyCount.set(k, (anyCount.get(k) || 0) + 1);
@@ -147,7 +222,7 @@ export async function extractBook(pdf, onProgress) {
     if (inMargin && /^[#\s\-–—|.·]*$/.test(k)) return true; // número de página
     if (inMargin && /^(página|page|p\.)?\s*[ivxlcdm]+$/i.test(s.text.trim())) return true;
     if (N >= 4 && inMargin && (marginCount.get(k) || 0) >= Math.max(3, N * 0.2)) return true;
-    if (N >= 6 && (anyCount.get(k) || 0) >= N * 0.4) return true;
+    if (N >= 6 && (anyCount.get(k + '@' + Math.round((s.y / pg.H) * 40)) || 0) >= Math.max(3, N * 0.3)) return true;
     return false;
   };
 
@@ -164,10 +239,15 @@ export async function extractBook(pdf, onProgress) {
   const blocks = [];
   let para = null; // parágrafo em construção
   let prev = null; // linha anterior do corpo
-  const endsSentence = (t) => /[.!?:…]["'”’»)\]]?$/.test(t) || /[.!?]["'”’»)\]]?[¹²³⁴⁵⁶⁷⁸⁹⁰]+$/.test(t);
+  const numbered = (t) => /^(\d+(\.\d+)*\.?|[IVXLC]+\.)\s+\S/.test(t);
+  // citações no fim ("… sono. [1, 2]" ou "(Silva, 2019)") não impedem de ver o fim da frase
+  const stripCite = (t) => t.replace(/\s*(\[[\d,;\s–-]+\]|\([^()]{1,40}\d{4}[a-z]?\))$/, '');
+  const endsSentence0 = (t) => /[.!?:…]["'”’»)\]]?$/.test(t) || /[.!?]["'”’»)\]]?[¹²³⁴⁵⁶⁷⁸⁹⁰]+$/.test(t);
+  const endsSentence = (t) => endsSentence0(t) || endsSentence0(stripCite(t));
   const pushText = (blk, t) => {
     if (!blk.text) { blk.text = t; return; }
     if (/[A-Za-zÀ-ÿ][-\u00AD\u2010\u2011]$/.test(blk.text) && /^[a-zà-ÿ]/.test(t)) blk.text = blk.text.slice(0, -1) + t;
+    else if (/\d[–—-]$/.test(blk.text) && /^\d/.test(t)) blk.text += t; // intervalos: 10–20
     else blk.text += ' ' + t;
   };
   let notes = []; // notas de rodapé esperam o parágrafo terminar
@@ -183,9 +263,11 @@ export async function extractBook(pdf, onProgress) {
     const bounds = {};
     for (const s of pg.segs) {
       if (s.text.length < 30 || Math.abs(s.size - body) > 1) continue;
-      const b = (bounds[s.col] ||= { l: Infinity, r: -Infinity });
-      b.l = Math.min(b.l, s.x); b.r = Math.max(b.r, s.x2);
+      const b = (bounds[s.col] ||= { l: Infinity, r: -Infinity, n: 0 });
+      b.l = Math.min(b.l, s.x); b.r = Math.max(b.r, s.x2); b.n++;
     }
+    // uma ou duas linhas não bastam para saber onde ficam as margens: usa as típicas do livro
+    for (const k of Object.keys(bounds)) if (bounds[k].n < 3) delete bounds[k];
     return bounds;
   });
   // margens típicas do livro, para páginas sem linhas longas (créditos, dedicatória…)
@@ -193,16 +275,25 @@ export async function extractBook(pdf, onProgress) {
   const typL = med(pageBounds.map((b) => b.F?.l)), typR = med(pageBounds.map((b) => b.F?.r));
 
   for (const [pi, pg] of pages.entries()) {
-    const segs = pg.segs.filter((s) => !isJunk(s, pg));
+    const segs = pg.segs.filter((s) => s.fig || !isJunk(s, pg));
     const bounds = pageBounds[pi];
     for (const s of segs) {
+      if (s.fig) {
+        close();
+        blocks.push({ t: 'f', text: '', page: pg.n, box: s.box });
+        prev = null;
+        continue;
+      }
       const b = bounds[s.col]
         || (s.col === 'F' && typL != null && typR > typL ? { l: typL, r: typR } : { l: pg.W * 0.1, r: pg.W * 0.9 });
       const center = (s.x + s.x2) / 2;
       const isCaps = s.text.length >= 4 && s.text.length < 60 && s.text === s.text.toUpperCase() && /[A-ZÀ-Ý]{3}/.test(s.text);
       const centered = Math.abs(center - pg.W / 2) < pg.W * 0.08 && s.x > b.l + body * 2;
       let kind = 'p';
-      if ((s.size >= body * 1.2 && s.text.length <= 150) || (isCaps && centered)) kind = 'h';
+      const shortTitle = s.text.length <= 100 && !/[.,;]$/.test(s.text);
+      if ((s.size >= body * 1.2 && s.text.length <= 150) || (isCaps && centered)
+        || (shortTitle && s.size >= body * 1.1)
+        || (shortTitle && numbered(s.text) && s.size >= body * 1.05)) kind = 'h';
       else if (s.size <= body * 0.88 && s.y < pg.H * 0.35) kind = 'n';
 
       if (kind === 'h') {
@@ -231,14 +322,16 @@ export async function extractBook(pdf, onProgress) {
         if (samePlace) {
           const gap = prev.y - s.y;
           if (gap > lineGap * 1.5 || gap < 0) fresh = true;
-          else if (indented) fresh = true;
+          else if (indented && endsSentence(prev.text)) fresh = true; // recuo deslocado (referências) continua
+          else if (gap > lineGap * 1.25 && endsSentence(prev.text)) fresh = true; // parágrafos separados por espaço, sem recuo
           else if (prevShort && endsSentence(prev.text)) fresh = true;
           else if (prevShort && curShort) fresh = true; // linhas curtas seguidas: lista, créditos, endereço
           else if (prev.centered && centered) fresh = true;
         } else {
           // a página anterior terminou bem antes do fim (créditos, fim de capítulo): é outro parágrafo
-          const endedEarly = prev.y > prev.H * 0.3;
+          const endedEarly = prev.page !== pg.n && prev.y > prev.H * 0.3;
           fresh = endedEarly || (endsSentence(prev.text) && (indented || prevShort));
+          if (/^[a-zà-ÿ]/.test(s.text) && !endsSentence(prev.text)) fresh = false; // começa minúscula: continua a frase
         }
       }
       if (fresh) { close(); para = { t: 'p', text: '', page: pg.n }; }
@@ -253,7 +346,7 @@ export async function extractBook(pdf, onProgress) {
   const out = [];
   for (const b of blocks) {
     b.text = b.text.replace(/\s+/g, ' ').trim();
-    if (!b.text) continue;
+    if (!b.text && b.t !== 'f') continue;
     out.push(b);
   }
 

@@ -71,10 +71,17 @@ export async function renderLibrary(root) {
 function bookMenu(b, root) {
   const close = sheet(b.title, h('div', { class: 'menu' },
     h('a', { class: 'menu-item', href: '#/ler/' + b.id, onClick: () => close() }, h('span', { html: icon.book }), 'Abrir'),
-    h('button', { class: 'menu-item danger', onClick: async () => {
-      if (!confirm(`Remover “${b.title}” deste aparelho? Destaques e progresso também serão apagados.`)) return;
+    h('button', { class: 'menu-item danger', onClick: async (e) => {
+      const btn = e.currentTarget;
+      // confirmação dentro do próprio painel: segundo toque apaga
+      if (!btn.dataset.armed) {
+        btn.dataset.armed = '1';
+        btn.lastChild.textContent = 'Toque de novo para remover (apaga também destaques e progresso)';
+        return;
+      }
       await removeBook(b.id);
       close();
+      toast('Livro removido');
       renderLibrary(root);
-    } }, h('span', { html: icon.trash }), 'Remover da biblioteca')));
+    } }, h('span', { html: icon.trash }), h('span', {}, 'Remover da biblioteca'))));
 }

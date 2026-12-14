@@ -32,7 +32,7 @@ a { color: var(--accent); }
 .book-link { flex: 1; min-width: 0; display: flex; gap: 14px; padding: 14px 0; color: inherit; text-decoration: none; }
 .cover { width: 64px; height: 88px; object-fit: cover; border-radius: 4px; background: var(--chip); flex-shrink: 0; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
 .cover-empty { display: flex; align-items: center; justify-content: center; color: var(--muted); }
-.book-info { min-width: 0; display: flex; flex-direction: column; gap: 5px; justify-content: center; }
+.book-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; justify-content: center; }
 .book-title { font-family: var(--serif); font-weight: 600; font-size: 17px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .book-sub { font-size: 12px; color: var(--muted); }
 .bar-track { height: 5px; border-radius: 3px; background: var(--chip); overflow: hidden; width: 100%; max-width: 220px; }
@@ -138,3 +138,18 @@ a { color: var(--accent); }
 .note-box { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--bg); line-height: 1.5; font-size: 14px; }
 .settings .row .btn { flex: 1; }
 .reader.pdf-mode .range-wrap { visibility: hidden; }
+
+/* ---------- Figuras, busca, duas páginas ---------- */
+.blk.f { margin: .8em 0; break-inside: avoid; text-align: center; cursor: zoom-in; }
+.blk.f img { display: block; width: 100%; height: auto; max-height: calc(var(--ph, 600px) - 3em); object-fit: contain; background: #fff; border-radius: 4px; }
+.blk.f figcaption { font-family: var(--sans); font-size: 12px; color: var(--muted); margin-top: 6px; }
+[data-theme='noite'] .blk.f img, [data-theme='noite'] .figscroll img { filter: invert(.88) hue-rotate(180deg); }
+.figview { display: flex; flex-direction: column; gap: 12px; }
+.figscroll { overflow: auto; max-height: 62vh; background: #fff; border-radius: 8px; }
+.figscroll img { display: block; max-width: none; }
+.s.found { background: var(--accent); color: var(--on-accent); border-radius: 2px; transition: background .4s; }
+mark { background: var(--hl); color: var(--hl-fg); border-radius: 2px; }
+.note-input { height: auto; padding: 12px 14px; resize: vertical; line-height: 1.5; }
+.back-to-voice { position: absolute; left: 50%; top: -48px; transform: translateX(-50%); background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+.reader.spread .pages { column-rule: 1px solid var(--line); }
+.menu-item.danger[data-armed] { background: #A3261B; color: #fff; }
