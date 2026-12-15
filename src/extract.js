@@ -350,21 +350,68 @@ export async function extractBook(pdf, onProgress) {
     out.push(b);
   }
 
-  // Seções: cortes em títulos (ou a cada ~40 mil caracteres) para manter a tela leve.
+  const outline = await readOutline(pdf).catch(() => []);
+  return finishModel(out, { scanned, numPages: pdf.numPages, outline });
+}
+
+// Seções (cortes em títulos ou a cada ~40 mil caracteres, para a tela ficar leve) e idioma.
+function finishModel(blocks, extra) {
   const sections = [0];
   let acc = 0;
-  out.forEach((b, i) => {
+  blocks.forEach((b, i) => {
     if (i === 0) return;
     if ((b.t === 'h' && acc > 3000) || acc > 40000) { sections.push(i); acc = 0; }
     acc += b.text.length;
   });
-
-  const sample = out.slice(0, 200).map((b) => b.text).join(' ').toLowerCase();
+  const sample = blocks.slice(0, 200).map((b) => b.text).join(' ').toLowerCase();
   const count = (re) => (sample.match(re) || []).length;
   const lang = count(/\b(the|and|of|is|that|with)\b/g) > count(/\b(de|que|não|para|com|uma|os)\b/g) ? 'en' : 'pt-BR';
+  return { v: MODEL_VERSION, blocks, sections, lang, outline: [], ...extra };
+}
 
-  const outline = await readOutline(pdf).catch(() => []);
-  return { v: MODEL_VERSION, blocks: out, sections, scanned, lang, numPages: pdf.numPages, outline };
+// ---------- Livro a partir do OCR (PDF escaneado) ----------
+// pages[n] = parágrafos; cada parágrafo = linhas { text, h, y0, y1, conf } (y em fração da altura).
+export function modelFromOcr(pages, numPages) {
+  const all = [];
+  for (let n = 1; n <= numPages; n++) for (const para of pages[n] || []) for (const l of para) all.push(l);
+  const hs = all.map((l) => l.h).sort((a, b) => a - b);
+  const body = hs.length ? hs[Math.floor(hs.length / 2)] : 20;
+  // OCR erra uma letra ou outra: compara cabeçalhos pelo começo, só com letras
+  const norm = (t) => t.toLowerCase().replace(/[^a-zà-ÿ]/g, '').slice(0, 16);
+  const repeated = new Map();
+  for (let n = 1; n <= numPages; n++) {
+    const seen = new Set();
+    for (const para of pages[n] || []) for (const l of para) if (l.y0 < 0.08 || l.y1 > 0.92) seen.add(norm(l.text));
+    for (const k of seen) repeated.set(k, (repeated.get(k) || 0) + 1);
+  }
+  const junk = (l) => {
+    const margin = l.y0 < 0.08 || l.y1 > 0.92;
+    if (margin && /^[\divxlcdm\s\-–—.|]*$/i.test(l.text)) return true; // número de página
+    if (margin && numPages >= 2 && norm(l.text).length >= 4 && (repeated.get(norm(l.text)) || 0) >= Math.max(2, Math.ceil(numPages * 0.25))) return true;
+    if (l.conf != null && l.conf < 35 && l.text.length < 6) return true; // sujeira (manchas, bordas)
+    if (!/[\p{L}\d]{2}/u.test(l.text)) return true; // sem duas letras seguidas: risco, mancha, borda
+    return false;
+  };
+  const endsSentence = (t) => /[.!?:…]["'”’»)\]]?$/.test(t);
+  const join = (a, t) => (!a ? t : /[A-Za-zÀ-ÿ][-\u00AD\u2010]$/.test(a) && /^[a-zà-ÿ]/.test(t) ? a.slice(0, -1) + t : a + ' ' + t);
+  const blocks = [];
+  for (let n = 1; n <= numPages; n++) {
+    let first = true;
+    for (const para of pages[n] || []) {
+      const lines = para.filter((l) => !junk(l));
+      if (!lines.length) continue;
+      const text = lines.reduce((acc, l) => join(acc, l.text.trim()), '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const tall = lines.every((l) => l.h > body * 1.3);
+      if (tall && text.length <= 120 && !/[.,;]$/.test(text)) { blocks.push({ t: 'h', text, page: n }); first = false; continue; }
+      const last = blocks[blocks.length - 1];
+      // parágrafo que continua da página anterior: termina sem ponto e o próximo começa minúsculo
+      if (first && last && last.t === 'p' && !endsSentence(last.text) && /^[a-zà-ÿ]/.test(text)) last.text = join(last.text, text);
+      else blocks.push({ t: 'p', text, page: n });
+      first = false;
+    }
+  }
+  return finishModel(blocks, { scanned: false, ocr: true, numPages });
 }
 
 async function readOutline(pdf) {

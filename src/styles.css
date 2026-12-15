@@ -153,3 +153,17 @@ mark { background: var(--hl); color: var(--hl-fg); border-radius: 2px; }
 .back-to-voice { position: absolute; left: 50%; top: -48px; transform: translateX(-50%); background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 4px 14px rgba(0,0,0,.2); }
 .reader.spread .pages { column-rule: 1px solid var(--line); }
 .menu-item.danger[data-armed] { background: #A3261B; color: #fff; }
+
+/* ---------- Dicionário, exportação, OCR, tela escura ---------- */
+.dict-pos { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-top: 8px; }
+.dict-def { font-family: var(--serif); font-size: 16px; line-height: 1.5; padding: 4px 0 8px; border-bottom: 1px solid var(--line); }
+.dict .btn { margin-top: 6px; text-decoration: none; }
+.export-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.export-row .btn { flex: 1 1 auto; }
+.lib-actions { display: flex; align-items: center; gap: 6px; }
+.ocr-track { max-width: none; height: 8px; }
+.help h3 { font-size: 15px; margin: 6px 0 0; }
+.help p, .help ol { margin: 0; line-height: 1.5; font-size: 14px; }
+.help ol { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.pocket { position: fixed; inset: 0; z-index: 200; background: #000; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 48px; touch-action: none; user-select: none; }
+.pocket-hint { color: #3a3a3a; font-size: 13px; font-family: var(--sans); }

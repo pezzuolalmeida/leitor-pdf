@@ -1,10 +1,12 @@
 import { h, icon, toast, sheet, applyTheme } from './ui.js';
 import {
   getBookMeta, getFile, getModel, setModel, getPos, setPos, getHighlights, setHighlights,
-  saveBookMeta, loadSettings, saveSettings, getTranslation, setTranslation,
+  saveBookMeta, loadSettings, saveSettings, getTranslation, setTranslation, getOcr, setOcr,
 } from './store.js';
+import { lookup, searchUrl } from './dictionary.js';
+import { bookMarkdown, download, share } from './export.js';
 import { createEngine, builtInStatus, batches } from './translate.js';
-import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION } from './extract.js';
+import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelFromOcr } from './extract.js';
 
 const THEMES = [
   ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'],
@@ -42,6 +44,10 @@ export async function openReader(root, id) {
 
   // ---------- modelo (modo livro) ----------
   let model = await getModel(id);
+  if (model?.ocr && model.v !== MODEL_VERSION) {
+    const saved = await getOcr(id);
+    if (Object.keys(saved.pages || {}).length) { model = modelFromOcr(saved.pages, model.numPages); await setModel(id, model); }
+  }
   if (!model || model.v !== MODEL_VERSION) {
     const bar = h('div', { class: 'bar-fill', style: { width: '0%' } });
     const label = h('div', {}, 'Preparando o modo livro…');
@@ -317,12 +323,13 @@ export async function openReader(root, id) {
     clearTimeout(pressTimer);
     if (sp) {
       const bb = sp.closest('.blk').dataset.b, ss = sp.dataset.s;
+      const word = wordAt(e.clientX, e.clientY);
       pressTimer = setTimeout(() => {
         // a tradução pode ter redesenhado o parágrafo nesse meio tempo
         const cur = sp.isConnected ? sp : pagesEl.querySelector(`.blk[data-b="${bb}"] .s[data-s="${ss}"]`);
         if (!cur) return;
         longPressed = true;
-        sentenceMenu(cur);
+        sentenceMenu(cur, word);
       }, 480);
     }
   });
@@ -377,13 +384,60 @@ export async function openReader(root, id) {
   window.addEventListener('resize', onResize);
 
   // ---------- destaques ----------
-  function sentenceMenu(sp) {
+  function wordAt(x, y) {
+    let node = null, off = 0;
+    if (document.caretRangeFromPoint) {
+      const r = document.caretRangeFromPoint(x, y);
+      if (r) { node = r.startContainer; off = r.startOffset; }
+    } else if (document.caretPositionFromPoint) {
+      const p = document.caretPositionFromPoint(x, y);
+      if (p) { node = p.offsetNode; off = p.offset; }
+    }
+    if (!node || node.nodeType !== 3) return '';
+    const t = node.textContent;
+    const isW = (c) => /[\p{L}\p{M}'’-]/u.test(c || '');
+    let i = off, j = off;
+    while (i > 0 && isW(t[i - 1])) i--;
+    while (j < t.length && isW(t[j])) j++;
+    return t.slice(i, j).replace(/^['’-]+|['’-]+$/g, '');
+  }
+
+  // ---------- dicionário ----------
+  async function openDictionary(word, lang) {
+    const body = h('div', { class: 'menu dict' }, h('p', { class: 'muted' }, 'Buscando…'));
+    sheet(`“${word}”`, body);
+    const extra = [];
+    if (lang === 'en' && engine) {
+      engine.translate([word]).then(([t]) => { if (t && body.isConnected) body.prepend(h('p', { class: 'note-box' }, `Em português: ${t}`)); }).catch(() => {});
+    }
+    let defs = null, offline = false;
+    try { defs = await lookup(word, lang); } catch { offline = true; }
+    if (!body.isConnected) return;
+    const list = [];
+    let lastPos = null;
+    for (const d of defs || []) {
+      const pos = d.base ? `${d.pos || ''} (de “${d.base}”)`.trim() : d.pos;
+      if (pos && pos !== lastPos) { list.push(h('div', { class: 'dict-pos' }, pos)); lastPos = pos; }
+      list.push(h('div', { class: 'dict-def' }, d.text));
+    }
+    body.replaceChildren(
+      ...(body.querySelector('.note-box') ? [body.querySelector('.note-box')] : []),
+      ...(list.length ? list : [h('p', { class: 'muted' }, offline ? 'Sem conexão: o dicionário precisa de internet.' : 'Não encontrei esta palavra no dicionário.')]),
+      ...extra,
+      h('a', { class: 'btn', href: searchUrl(word, lang), target: '_blank', rel: 'noopener' }, 'Pesquisar no Google'),
+      h('p', { class: 'muted' }, 'Definições do Wiktionary, o dicionário livre.'));
+  }
+
+  function sentenceMenu(sp, word = '') {
     const b = +sp.closest('.blk').dataset.b, s = +sp.dataset.s;
     const key = hlKey(b, s);
     const text = sentences(b)[s];
     const translated = showsTr(b);
+    const wordLang = translated || model.lang !== 'en' ? 'pt' : 'en';
     const close = sheet('Trecho', h('div', { class: 'menu' },
       h('blockquote', { class: 'quote' }, text),
+      word.length > 1 ? h('button', { class: 'menu-item', onClick: () => { close(); openDictionary(word, wordLang); } },
+        h('span', { html: icon.dict }), `Significado de “${word}”`) : null,
       h('button', { class: 'menu-item', onClick: async () => {
         if (hl[key]) { delete hl[key]; sp.classList.remove('hl'); } else { hl[key] = { b, s, text, at: Date.now(), tr: translated }; sp.classList.add('hl'); }
         await setHighlights(id, hl); close();
@@ -461,10 +515,14 @@ export async function openReader(root, id) {
 
   function openHighlights() {
     const items = Object.entries(hl).map(([k, v]) => ({ k, ...v })).sort((a, b) => a.b - b.b || a.s - b.s);
-    const toMd = () => `# ${meta.title}\n\n` + items.map((i) => `> ${i.text}\n${i.note ? `\n${i.note}\n` : ''}\n— pág. ${blocks[i.b]?.page ?? '?'}\n`).join('\n');
+    const toMd = () => bookMarkdown(meta, hl, blocks);
     const close = sheet('Destaques', items.length
       ? h('div', { class: 'menu' },
-          h('button', { class: 'btn', onClick: async () => { await navigator.clipboard?.writeText(toMd()).catch(() => {}); toast('Destaques copiados em Markdown'); } }, 'Copiar todos (para Notion, Obsidian…)'),
+          h('div', { class: 'export-row' },
+            h('button', { class: 'btn primary', onClick: async () => { if (!(await share(toMd(), meta.title))) { download(toMd(), meta.title); toast('Arquivo salvo em Downloads'); } } }, h('span', { html: icon.share }), 'Compartilhar'),
+            h('button', { class: 'btn', onClick: () => { download(toMd(), meta.title); toast('Arquivo salvo em Downloads'); } }, 'Baixar .md'),
+            h('button', { class: 'btn', onClick: async () => { await navigator.clipboard?.writeText(toMd()).catch(() => {}); toast('Destaques copiados'); } }, 'Copiar')),
+          h('p', { class: 'muted' }, 'O arquivo .md abre no Notion, Obsidian, Google Docs e e-mail.'),
           items.map((i) => h('button', { class: 'hl-item', onClick: () => { close(); setMode('livro'); showBlock(i.b, !!i.tr === showsTr(i.b) ? i.s : null); } },
             h('span', { class: 'hl-text' }, i.text),
             i.note ? h('span', { class: 'hl-note' }, i.note) : null,
@@ -526,7 +584,7 @@ export async function openReader(root, id) {
   let mode = 'livro', pdfBuilt = false, pdfObserver = null;
   async function setMode(m) {
     if (m === mode) return;
-    if (m === 'livro' && model.scanned) { toast('Este PDF é escaneado (imagem). O modo livro ainda não lê esse tipo.'); return; }
+    if (m === 'livro' && model.scanned) { openOcrSheet(); return; }
     if (m === 'pdf') {
       const b = topBlock();
       mode = 'pdf';
@@ -556,7 +614,9 @@ export async function openReader(root, id) {
       mode === 'livro'
         ? item('Ver PDF original', icon.file, () => setMode('pdf'))
         : item('Voltar ao modo livro', icon.book, () => setMode('livro')),
-      foreign ? item('Tradução', icon.translate, openTranslateSheet) : null));
+      foreign ? item('Tradução', icon.translate, openTranslateSheet) : null,
+      model.scanned ? item('Reconhecer texto (OCR)', icon.scan, openOcrSheet) : null,
+      item('Ouvir com a tela apagada', icon.help, openVoiceHelp)));
   }
 
   async function goToPdfPage(p) {
@@ -688,6 +748,24 @@ export async function openReader(root, id) {
         return;
       }
     }
+    // Tela escura: preta e travada, mas acesa (a voz não para). Dois toques para voltar.
+    async function enterPocket() {
+      if (N.pocketEl) return;
+      let lastTap = 0;
+      const el = h('div', { class: 'pocket', role: 'dialog', 'aria-label': 'Tela escura. Toque duas vezes para voltar.' },
+        h('div', { class: 'pocket-hint' }, 'Ouvindo · toque duas vezes para voltar'));
+      el.addEventListener('pointerup', () => { const now = Date.now(); if (now - lastTap < 400) exitPocket(); lastTap = now; });
+      el.addEventListener('contextmenu', (e) => e.preventDefault());
+      document.body.append(el);
+      N.pocketEl = el;
+      if (!N.lock && 'wakeLock' in navigator) { try { N.lock = await navigator.wakeLock.request('screen'); } catch { /* sem permissão */ } }
+    }
+    function exitPocket() {
+      N.pocketEl?.remove();
+      N.pocketEl = null;
+      if (!S.keepAwake && N.lock) { N.lock.release?.().catch(() => {}); N.lock = null; }
+    }
+
     async function lockScreen() {
       if (!S.keepAwake || !('wakeLock' in navigator)) return;
       try { N.lock = await navigator.wakeLock.request('screen'); } catch { /* sem permissão */ }
@@ -702,6 +780,7 @@ export async function openReader(root, id) {
       lockScreen();
       ui();
       setTimeout(speak, 60);
+      if (!S.voiceHelpSeen) { S.voiceHelpSeen = true; saveSettings(S); setTimeout(openVoiceHelp, 800); }
     }
     function stop() {
       N.playing = false;
@@ -725,6 +804,7 @@ export async function openReader(root, id) {
       const mins = N.sleepAt ? Math.max(0, Math.round((N.sleepAt - Date.now()) / 60000)) : 0;
       audio.timer.textContent = N.sleepAt ? `${mins} min` : 'Timer';
       audio.back.hidden = !(N.playing && N.detached);
+      if (!N.playing && N.pocketEl) exitPocket();
     }
     return {
       play, stop, skip, ui,
@@ -743,6 +823,7 @@ export async function openReader(root, id) {
       isPlaying: () => N.playing,
       restart: () => { if (N.playing) play(N.b, 0); },
       refollow: () => follow(),
+      pocket: () => enterPocket(),
       detach: () => { if (N.playing && !N.detached) { N.detached = true; ui(); } },
       reattach: () => { N.detached = false; follow(); ui(); },
     };
@@ -761,6 +842,7 @@ export async function openReader(root, id) {
       play,
       btn('Próxima frase', icon.next, () => narr.skip(1)),
       timer,
+      btn('Tela escura (a voz continua)', icon.moon, () => narr.pocket()),
       btn('Fechar narração', icon.close, () => narr.close()));
     return { el, play, rate, timer, back };
   }
@@ -906,12 +988,93 @@ export async function openReader(root, id) {
   }
   updateTrBtn();
 
+  // ---------- OCR: reconhecer texto de PDF escaneado ----------
+  async function openOcrSheet() {
+    const saved = await getOcr(id);
+    const done = saved.pages || {};
+    let lang = saved.lang || 'pt';
+    const n = model.numPages || meta.pages;
+    let stop = false, running = false, lock = null;
+    const ready = () => Object.keys(done).length;
+    const fill = h('div', { class: 'bar-fill', style: { width: (ready() / n) * 100 + '%' } });
+    const label = h('p', { class: 'muted' }, ready() ? `${ready()} de ${n} páginas já reconhecidas.` : `Leva uns segundos por página: cerca de ${Math.max(1, Math.round((n * 6) / 60))} min para ${n} páginas, num celular comum.`);
+    const langSeg = h('div', { class: 'seg' }, [['pt', 'Português'], ['en', 'Inglês']].map(([v, l]) =>
+      h('button', { class: v === lang ? 'on' : '', onClick: (e) => { lang = v; langSeg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === e.currentTarget)); } }, l)));
+    const go = h('button', { class: 'btn primary' }, ready() ? 'Continuar' : 'Reconhecer texto');
+    const close = sheet('Reconhecer texto', h('div', { class: 'settings' },
+      h('p', { class: 'note-box' }, 'Este PDF é feito de fotos das páginas, então não tem texto para o modo livro, a voz, a busca e os destaques. O app pode reconhecer o texto aqui no próprio celular. O arquivo não sai do aparelho.'),
+      h('div', { class: 'row' }, h('span', {}, 'Idioma do livro'), langSeg),
+      h('div', { class: 'bar-track ocr-track' }, fill),
+      label,
+      go,
+      h('p', { class: 'muted' }, 'Pode pausar e continuar depois: o que já foi feito fica salvo. A tela fica acesa enquanto reconhece.')),
+      { onClose: () => { stop = true; } });
+    go.addEventListener('click', async () => {
+      if (running) { stop = true; go.textContent = 'Pausando…'; go.disabled = true; return; }
+      running = true; stop = false;
+      go.textContent = 'Pausar';
+      try { lock = await navigator.wakeLock?.request('screen'); } catch { /* sem permissão */ }
+      const t0 = Date.now();
+      let count = 0;
+      try {
+        const { ocrPages } = await import('./ocr.js');
+        await ocrPages(await getPdf(), {
+          lang, done,
+          shouldStop: () => stop || disposed,
+          onStatus: (m) => { label.textContent = m; },
+          onPage: async (p, d) => {
+            count++;
+            const k = Object.keys(d).length;
+            fill.style.width = (k / n) * 100 + '%';
+            const left = Math.ceil(((n - k) * (Date.now() - t0)) / count / 60000);
+            label.textContent = `Página ${k} de ${n}` + (k < n ? ` · cerca de ${left} min restantes` : '');
+            await setOcr(id, { lang, pages: d });
+          },
+        });
+      } catch (err) {
+        console.error(err);
+        toast('O reconhecimento parou por um erro. O que já foi feito está salvo.', 5000);
+      }
+      lock?.release?.().catch(() => {});
+      running = false;
+      go.disabled = false;
+      if (ready() >= n) {
+        const m2 = modelFromOcr(done, n);
+        if (!m2.blocks.length) { label.textContent = 'Não encontrei texto nas páginas. O PDF pode ter só imagens.'; go.textContent = 'Tentar de novo'; return; }
+        await setModel(id, m2);
+        close();
+        toast('Texto reconhecido! Abrindo no modo livro.');
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      } else {
+        go.textContent = 'Continuar';
+        if (stop) label.textContent = `Pausado em ${ready()} de ${n} páginas. O progresso está salvo.`;
+      }
+    });
+  }
+
+  // ---------- ouvir com a tela apagada ----------
+  function openVoiceHelp() {
+    const close = sheet('Ouvir com a tela apagada', h('div', { class: 'settings help' },
+      h('p', {}, 'Para economizar bateria, o Android costuma pausar a voz quando a tela apaga. Há dois jeitos de evitar isso:'),
+      h('h3', {}, '1. Tela escura (mais garantido)'),
+      h('p', {}, 'Deixa a tela preta e protegida contra toques sem querer, mas acesa por baixo. A voz não para, e tela preta gasta muito pouca bateria. Use o botão da lua na barra de áudio.'),
+      narr.isPlaying() ? h('button', { class: 'btn primary', onClick: () => { close(); narr.pocket(); } }, 'Usar tela escura agora') : null,
+      h('h3', {}, '2. Liberar na bateria do Android (vale para sempre)'),
+      h('ol', {},
+        h('li', {}, 'Configurações › Apps › Chrome › Bateria › “Sem restrições”. O app instalado usa o Chrome por baixo.'),
+        h('li', {}, 'Faça o mesmo com “Serviços de fala do Google” (Speech Services by Google).'),
+        h('li', {}, 'Samsung: Configurações › Bateria › Limites de uso em segundo plano › tire o Chrome dos apps em suspensão.'),
+        h('li', {}, 'Xiaomi/Redmi: Configurações › Apps › Chrome › Economia de bateria › “Sem restrições”.')),
+      h('p', { class: 'muted' }, 'Os nomes mudam um pouco de celular para celular. Mesmo liberado, alguns aparelhos ainda pausam; aí a tela escura resolve.')));
+  }
+
   // ---------- início ----------
   await document.fonts?.ready;
   applySettings(false);
   if (model.scanned) {
-    toast('Este PDF parece escaneado: abrindo a página original.', 4000);
     await setMode('pdf');
+    if (!meta.ocrAsked) { saveBookMeta({ id, ocrAsked: true }); openOcrSheet(); }
+    else toast('PDF escaneado: para o modo livro, use ⋮ › Reconhecer texto (OCR).', 4500);
   } else {
     const pos = await getPos(id);
     // retoma em português se o livro estava traduzido e o tradutor pode iniciar sem toque
@@ -931,6 +1094,7 @@ export async function openReader(root, id) {
     disposed = true;
     engine?.destroy?.();
     narr.stop();
+    document.querySelector('.pocket')?.remove();
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVis);
     window.removeEventListener('resize', onResize);

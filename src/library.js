@@ -1,6 +1,7 @@
 import { h, icon, toast, sheet } from './ui.js';
 import { listBooks, saveBookMeta, setFile, removeBook, bookIdFor, getBookMeta } from './store.js';
 import { loadPdf, renderThumb } from './extract.js';
+import { allMarkdown, download, share } from './export.js';
 
 export async function importFiles(files) {
   let lastId = null;
@@ -63,7 +64,11 @@ export async function renderLibrary(root) {
 
   root.replaceChildren(
     h('div', { class: 'library' },
-      h('header', { class: 'lib-head' }, h('h1', {}, 'Biblioteca'), addBtn, input),
+      h('header', { class: 'lib-head' }, h('h1', {}, 'Biblioteca'),
+        h('div', { class: 'lib-actions' },
+          books.length ? h('button', { class: 'icon-btn', 'aria-label': 'Exportar destaques e notas', html: icon.share, onClick: () => exportAll() }) : null,
+          addBtn),
+        input),
       list,
       h('p', { class: 'privacy' }, 'Seus PDFs ficam só neste aparelho.')));
 }
@@ -84,4 +89,19 @@ function bookMenu(b, root) {
       toast('Livro removido');
       renderLibrary(root);
     } }, h('span', { html: icon.trash }), h('span', {}, 'Remover da biblioteca'))));
+}
+
+async function exportAll() {
+  const { md, count, books } = await allMarkdown();
+  if (!count) {
+    sheet('Exportar destaques', h('p', { class: 'muted pad' }, 'Ainda não há destaques. Dentro de um livro, toque e segure uma frase para destacar.'));
+    return;
+  }
+  const close = sheet('Exportar destaques', h('div', { class: 'settings' },
+    h('p', {}, `${count} destaque(s) e notas de ${books} livro(s), organizados por capítulo.`),
+    h('div', { class: 'export-row' },
+      h('button', { class: 'btn primary', onClick: async () => { if (!(await share(md, 'todos os livros'))) { download(md, 'todos os livros'); toast('Arquivo salvo em Downloads'); } close(); } }, h('span', { html: icon.share }), 'Compartilhar'),
+      h('button', { class: 'btn', onClick: () => { download(md, 'todos os livros'); toast('Arquivo salvo em Downloads'); close(); } }, 'Baixar .md'),
+      h('button', { class: 'btn', onClick: async () => { await navigator.clipboard?.writeText(md).catch(() => {}); toast('Destaques copiados'); close(); } }, 'Copiar')),
+    h('p', { class: 'muted' }, 'O arquivo .md abre no Notion, Obsidian, Google Docs e e-mail. “Compartilhar” mostra os apps do celular.')));
 }
