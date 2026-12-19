@@ -363,3 +363,17 @@ mark { background: var(--hl); color: var(--hl-fg); border-radius: 2px; }
 .stepper b { min-width: 40px; text-align: center; }
 @media (forced-colors: active) { .bseg.s-listen, .sw.s-listen { background: repeating-linear-gradient(45deg, CanvasText 0 2px, Canvas 2px 5px); } }
 .lib-sub { display: flex; align-items: center; gap: 10px; margin: -6px 0 14px; font-size: 13px; }
+
+/* ===== Conferência e glossário da tradução ===== */
+.blk.tr-warn { position: relative; }
+.blk.tr-warn::before { content: ''; position: absolute; left: -12px; top: .45em; width: 6px; height: 6px; border-radius: 50%; background: #C8661A; }
+[data-theme='noite'] .blk.tr-warn::before { background: #E08A3C; }
+[data-theme='eink'] .blk.tr-warn::before, [data-theme='contraste'] .blk.tr-warn::before { background: currentColor; }
+.tr-issues { display: grid; gap: 4px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, #C8661A 14%, var(--surface)); border-left: 3px solid #C8661A; font-size: 14px; }
+.review-item { height: auto; min-height: 56px; padding: 10px 12px; }
+.review-text { display: grid; gap: 3px; font-weight: 400; }
+.review-text b { font-size: 14px; }
+.review-text .muted { font-size: 13px; }
+.gl-list { display: grid; gap: 6px; }
+.gl-row { display: grid; grid-template-columns: 1fr auto 1fr auto; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: 12px; background: var(--chip); font-size: 15px; }
+.gl-add { display: grid; gap: 8px; }

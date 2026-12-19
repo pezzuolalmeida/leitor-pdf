@@ -9,6 +9,7 @@ import { createEngine, batches, mozillaReady, builtInStatus } from './translate.
 import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelFromOcr } from './extract.js';
 import { extractEpub, EpubArchive } from './epub.js';
 import { startTracking, markFinished } from './stats.js';
+import { checkTranslation, applyGlossary, usesTerm } from './trcheck.js';
 
 const THEMES = [
   ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'], ['contraste', 'Contraste'],
@@ -132,15 +133,31 @@ export async function openReader(root, id, opts = {}) {
   let tr = foreign ? await getTranslation(id) : {};
   let trOn = false, engine = null, trGen = 0, trSaveTimer = null, engineError = null;
   const showsTr = (b) => trOn && tr[b] != null;
+  // glossário (tr._gl) e parágrafos corrigidos à mão (tr._ed) ficam junto das traduções, e vão no backup
+  const glossary = () => tr._gl || [];
+  const isEdited = (b) => !!tr._ed?.[b];
+  const issueCache = new Map();
+  function trIssues(b) {
+    if (!showsTr(b) || isEdited(b) || blocks[b].t === 'f') return [];
+    const c = issueCache.get(b);
+    if (c && c.t === tr[b] && c.g === glossary()) return c.v;
+    const v = checkTranslation(blocks[b].text.replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]+/g, ''), tr[b], glossary());
+    issueCache.set(b, { t: tr[b], g: glossary(), v });
+    return v;
+  }
   const textOf = (b) => (showsTr(b) ? tr[b] : blocks[b].text);
   const curLang = () => (trOn ? 'pt-BR' : model.lang);
   const hlKey = (b, s) => (showsTr(b) ? 't' : '') + b + ':' + s;
 
   const sentCache = new Map();
   const sentences = (b) => {
-    const k = (showsTr(b) ? 't' : 'o') + b;
-    if (!sentCache.has(k)) sentCache.set(k, blocks[b].t === 'f' ? [] : blocks[b].t === 'p' ? splitSentences(textOf(b)) : [textOf(b)]);
-    return sentCache.get(k);
+    // a tradução de um parágrafo pode mudar (glossário, correção à mão): o cache confere o texto
+    const k = (showsTr(b) ? 't' : 'o') + b, text = textOf(b);
+    const c = sentCache.get(k);
+    if (c && c.text === text) return c.v;
+    const v = blocks[b].t === 'f' ? [] : blocks[b].t === 'p' ? splitSentences(text) : [text];
+    sentCache.set(k, { text, v });
+    return v;
   };
   // Modo de leitura: páginas (colunas lado a lado) ou rolagem contínua
   let scrollMode = S.flow === 'scroll';
@@ -181,7 +198,7 @@ export async function openReader(root, id, opts = {}) {
   }
 
   function fillBlock(el, b) {
-    el.className = 'blk ' + blocks[b].t + (blocks[b].c ? ' c' : '') + (blocks[b].nc ? ' nc' : '') + (trOn && blocks[b].text && !showsTr(b) ? ' pending' : '');
+    el.className = 'blk ' + blocks[b].t + (blocks[b].c ? ' c' : '') + (blocks[b].nc ? ' nc' : '') + (trOn && blocks[b].text && !showsTr(b) ? ' pending' : '') + (trIssues(b).length ? ' tr-warn' : '');
     el.replaceChildren();
     if (blocks[b].t === 'f') {
       const [x0, y0, x1, y1] = blocks[b].box || [0, 0, blocks[b].w || 4, blocks[b].h || 3];
@@ -681,8 +698,10 @@ export async function openReader(root, id, opts = {}) {
     const text = sentences(b)[s];
     const translated = showsTr(b);
     const wordLang = translated || model.lang !== 'en' ? 'pt' : 'en';
+    const issues = trIssues(b);
     const close = sheet('Trecho', h('div', { class: 'menu' },
       h('blockquote', { class: 'quote' }, text),
+      issues.length ? h('div', { class: 'tr-issues', role: 'note' }, h('b', {}, 'Confira a tradução deste parágrafo'), issues.map((i) => h('span', {}, i.text))) : null,
       word.length > 1 ? h('button', { class: 'menu-item', onClick: () => { close(); openDictionary(word, wordLang); } },
         h('span', { html: icon.dict }), `Significado de “${word}”`) : null,
       h('div', { class: 'color-row', role: 'group', 'aria-label': 'Destacar com cor' },
@@ -705,9 +724,84 @@ export async function openReader(root, id, opts = {}) {
         close();
         sheet('Original em inglês', h('div', { class: 'menu' }, h('blockquote', { class: 'quote', lang: model.lang }, blocks[b].text)));
       } }, 'Ver o original em inglês') : null,
+      translated ? h('button', { class: 'menu-item', onClick: () => { close(); editTranslation(b); } }, isEdited(b) ? 'Editar tradução (corrigida por você)' : 'Corrigir tradução') : null,
       h('button', { class: 'menu-item', onClick: async () => {
         await navigator.clipboard?.writeText(text).catch(() => {}); toast('Trecho copiado'); close();
       } }, 'Copiar')));
+  }
+
+  // corrigir à mão a tradução de um parágrafo; a versão do usuário não é mais substituída
+  function editTranslation(b) {
+    const ta = h('textarea', { class: 'text-input note-input', rows: 7, 'aria-label': 'Tradução do parágrafo' }, tr[b]);
+    const issues = trIssues(b);
+    const close = sheet('Corrigir tradução', h('div', { class: 'settings' },
+      h('div', { class: 'muted' }, 'Original'),
+      h('blockquote', { class: 'quote', lang: model.lang }, blocks[b].text),
+      issues.length ? h('div', { class: 'tr-issues' }, issues.map((i) => h('span', {}, i.text))) : null,
+      h('div', { class: 'muted' }, 'Tradução'),
+      ta,
+      h('div', { class: 'row' },
+        isEdited(b) ? h('button', { class: 'btn', onClick: () => {
+          delete tr._ed[b]; delete tr[b]; close(); saveTrNow(); fillVisible([b]); scheduleTranslation(); toast('Voltou para a tradução automática');
+        } }, 'Desfazer correção') : h('button', { class: 'btn', onClick: () => close() }, 'Cancelar'),
+        h('button', { class: 'btn primary', onClick: () => {
+          const v = ta.value.trim();
+          if (!v) return;
+          tr[b] = v; (tr._ed ||= {})[b] = 1;
+          close(); saveTrNow(); applyTranslated([b]); toast('Tradução corrigida');
+        } }, 'Salvar'))));
+    setTimeout(() => ta.focus(), 50);
+  }
+
+  function fillVisible(bs) {
+    for (const b of bs) if (b >= secStart && b < secStart + blockEls.length) fillBlock(blockEls[b - secStart], b);
+    measure();
+  }
+
+  // lista dos parágrafos traduzidos com algo a conferir
+  function openTrReview() {
+    const list = [];
+    for (let b = 0; b < blocks.length; b++) { const v = trIssues(b); if (v.length) list.push({ b, v }); }
+    const close = sheet('Conferir tradução', h('div', { class: 'menu' },
+      h('p', { class: 'muted pad' }, list.length
+        ? `${list.length} parágrafo(s) traduzido(s) com números, porcentagens, negações ou termos do glossário diferentes do original. Toque para ir até lá; no trecho, “Corrigir tradução” ajusta o texto.`
+        : 'Nada a conferir nos parágrafos já traduzidos: números, porcentagens, negações e termos do glossário batem com o original.'),
+      list.slice(0, 200).map(({ b, v }) => h('button', { class: 'menu-item review-item', onClick: () => { close(); narr.detach(); showBlock(b); } },
+        h('span', { class: 'review-text' }, h('b', {}, v.map((i) => i.text).join(' · ')), h('span', { class: 'muted' }, `${where(b)} · ${tr[b].slice(0, 90)}${tr[b].length > 90 ? '…' : ''}`))))));
+  }
+
+  // glossário do livro: termo em inglês -> como deve ficar em português
+  function openGlossary() {
+    const listEl = h('div', { class: 'gl-list' });
+    const draw = () => listEl.replaceChildren(...(glossary().length ? glossary().map((g, i) => h('div', { class: 'gl-row' },
+      h('span', { lang: model.lang }, g.src), h('span', { class: 'muted' }, '→'), h('b', {}, g.dst),
+      h('button', { class: 'icon-btn', 'aria-label': `Remover ${g.src}`, html: icon.close, onClick: () => { const old = glossary()[i]; tr._gl = glossary().filter((_, k) => k !== i); changed(old.src); } })))
+      : [h('p', { class: 'muted' }, 'Nenhum termo ainda. Exemplo: “revenue” → “receita”.')]));
+    const src = h('input', { class: 'text-input', placeholder: 'Em inglês (ex.: revenue)', 'aria-label': 'Termo em inglês', lang: model.lang, autocapitalize: 'none' });
+    const dst = h('input', { class: 'text-input', placeholder: 'Em português (ex.: receita)', 'aria-label': 'Como traduzir', autocapitalize: 'none',
+      onKeydown: (e) => { if (e.key === 'Enter') add(); } });
+    // retraduz os parágrafos que usam o termo (menos os corrigidos à mão)
+    const changed = (term) => {
+      draw();
+      const redo = [];
+      for (let b = 0; b < blocks.length; b++) if (tr[b] != null && !isEdited(b) && usesTerm(blocks[b].text, term)) { delete tr[b]; redo.push(b); }
+      saveTrNow();
+      if (trOn) { fillVisible(redo); scheduleTranslation(); }
+      if (redo.length) toast(`${redo.length} parágrafo(s) com “${term}” serão traduzidos de novo`);
+    };
+    const add = () => {
+      const a = src.value.trim().replace(/\s+/g, ' '), b = dst.value.trim().replace(/\s+/g, ' ');
+      if (!a || !b) { (a ? dst : src).focus(); return; }
+      tr._gl = [...glossary().filter((g) => g.src.toLowerCase() !== a.toLowerCase()), { src: a, dst: b }];
+      src.value = dst.value = '';
+      changed(a);
+      src.focus();
+    };
+    sheet('Glossário do livro', h('div', { class: 'settings' },
+      h('p', { class: 'muted' }, 'Fixe como certos termos devem ser traduzidos neste livro. Útil em livros técnicos e de negócios.'),
+      listEl,
+      h('div', { class: 'gl-add' }, src, dst, h('button', { class: 'btn primary', onClick: add }, 'Adicionar termo'))));
+    draw();
   }
 
   function editNote({ b, s, key, text, translated, sp }) {
@@ -927,6 +1021,8 @@ export async function openReader(root, id, opts = {}) {
         ? item('Ver PDF original', icon.file, () => setMode('pdf'))
         : item('Voltar ao modo livro', icon.book, () => setMode('livro')),
       foreign ? item('Tradução', icon.translate, openTranslateSheet) : null,
+      foreign && trOn ? item('Conferir tradução', icon.search, openTrReview) : null,
+      foreign ? item('Glossário da tradução', icon.dict, openGlossary) : null,
       model.scanned ? item('Reconhecer texto (OCR)', icon.scan, openOcrSheet) : null,
       item('Ouvir com a tela apagada', icon.help, openVoiceHelp)));
   }
@@ -1175,6 +1271,12 @@ export async function openReader(root, id, opts = {}) {
     clearTimeout(trSaveTimer);
     trSaveTimer = setTimeout(() => setTranslation(id, tr), 800);
   }
+  // correções e glossário: o usuário acabou de digitar, salva na hora
+  function saveTrNow() {
+    clearTimeout(trSaveTimer);
+    trSaveTimer = null;
+    return setTranslation(id, tr);
+  }
 
   function updateTrBtn() {
     trBtn.hidden = !foreign;
@@ -1204,7 +1306,7 @@ export async function openReader(root, id, opts = {}) {
   async function ensureTranslated(from, to, gen) {
     const items = [];
     // chamadas de nota (¹²³) saem antes de traduzir: o tradutor as transforma em números grudados no texto
-    for (let b = from; b < to; b++) if (tr[b] == null && blocks[b].text.trim()) items.push({ b, text: blocks[b].text.replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]+/g, '') });
+    for (let b = from; b < to; b++) if (tr[b] == null && blocks[b].text.trim()) items.push({ b, text: applyGlossary(blocks[b].text.replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]+/g, ''), glossary()) });
     if (!items.length) return;
     // traduções guardadas (ou vindas de um backup) aparecem sem o tradutor; ele só carrega se faltar algo
     if (!engine && !(await ensureEngine())) throw engineError || new Error('o tradutor não iniciou');

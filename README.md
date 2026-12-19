@@ -27,6 +27,9 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 - **Ouvir e folhear ao mesmo tempo**: se você virar a página durante a narração, a voz continua e um botão leva de volta a ela.
 - **Sumário**, pelo índice do PDF ou pelos títulos encontrados.
 - **Tradução para português** de livros em inglês, com narração em português: tradutor offline da Mozilla (o mesmo do Firefox), que roda no aparelho, sem custo e sem chave. Baixa ~15 MB na primeira vez e depois funciona sem internet. Cada parágrafo é traduzido uma vez só.
+- **Conferência da tradução**: o app compara cada parágrafo traduzido com o original e marca com um ponto laranja quando somem números, porcentagens ou negações ("not" que desaparece). Em ⋮ › Conferir tradução, a lista de tudo o que vale olhar.
+- **Glossário por livro**: fixe termos ("revenue" → "receita") e o tradutor passa a usá-los; os parágrafos afetados são traduzidos de novo.
+- **Corrigir tradução à mão**: toque e segure um trecho › Corrigir tradução. A sua versão fica guardada e não é substituída.
 - **Receber PDFs pelo botão Compartilhar** (WhatsApp, Drive, etc.) e funcionar offline, depois de instalado.
 
 ## Como rodar
