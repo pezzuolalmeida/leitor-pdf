@@ -27,7 +27,7 @@ self.addEventListener('fetch', (e) => {
         if (!(f instanceof File)) continue;
         await cache.put(
           new Request(`./shared/${Date.now()}-${i++}`),
-          new Response(f, { headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(f.name || 'documento.pdf') } }),
+          new Response(f, { headers: { 'Content-Type': f.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(f.name || 'documento.pdf') } }),
         );
       }
       return Response.redirect(new URL('./?shared=1', self.registration.scope).href, 303);

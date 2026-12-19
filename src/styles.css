@@ -141,9 +141,11 @@ a { color: var(--accent); }
 
 /* ---------- Figuras, busca, duas páginas ---------- */
 .blk.f { margin: .8em 0; break-inside: avoid; text-align: center; cursor: zoom-in; }
-.blk.f img { display: block; width: 100%; height: auto; max-height: calc(var(--ph, 600px) - 3em); object-fit: contain; background: #fff; border-radius: 4px; }
+.blk.f img { display: block; width: 100%; height: auto; max-height: calc(var(--ph, 600px) - 3em); object-fit: contain; border-radius: 4px; }
+.blk.f img.pdfcrop { background: #fff; }
 .blk.f figcaption { font-family: var(--sans); font-size: 12px; color: var(--muted); margin-top: 6px; }
-[data-theme='noite'] .blk.f img, [data-theme='noite'] .figscroll img { filter: invert(.88) hue-rotate(180deg); }
+/* só recortes de PDF (fundo branco) são invertidos no tema Noite; fotos de EPUB ficam como são */
+[data-theme='noite'] .blk.f img.pdfcrop { filter: invert(.88) hue-rotate(180deg); }
 .figview { display: flex; flex-direction: column; gap: 12px; }
 .figscroll { overflow: auto; max-height: 62vh; background: #fff; border-radius: 8px; }
 .figscroll img { display: block; max-width: none; }
@@ -167,3 +169,12 @@ mark { background: var(--hl); color: var(--hl-fg); border-radius: 2px; }
 .help ol { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
 .pocket { position: fixed; inset: 0; z-index: 200; background: #000; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 48px; touch-action: none; user-select: none; }
 .pocket-hint { color: #3a3a3a; font-size: 13px; font-family: var(--sans); }
+
+/* ---------- Backup ---------- */
+.reminder { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 16px; margin-bottom: 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+.reminder > div { flex: 1; font-size: 14px; }
+
+/* EPUB: cada capítulo começa numa página nova, como num livro */
+.blk.nc { break-before: column; }
+.blk.nc.h { margin-top: 0; }
+.lib-head .btn { white-space: nowrap; }

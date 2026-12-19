@@ -4,7 +4,8 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 
 ## O que já faz
 
-- **Biblioteca** com capa, progresso e PDFs guardados só no aparelho.
+- **Biblioteca** de **PDF e EPUB** com capa, progresso e arquivos guardados só no aparelho.
+- **Backup e restauração** num único arquivo `.leitor` (livros, destaques, notas, progresso, traduções e OCR), para trocar de celular sem perder nada. A restauração mescla, sem apagar, e o app lembra de fazer backup de vez em quando.
 - **Modo livro**: o texto do PDF vira páginas limpas, sem cabeçalho, rodapé e número de página. Junta as palavras partidas por hífen e reordena PDFs em duas colunas.
 - **Figuras e tabelas** aparecem no modo livro recortadas do próprio PDF, no lugar certo do texto; um toque abre ampliada.
 - **PDF original**, para ver a página como ela é.
@@ -46,4 +47,5 @@ Tudo roda no próprio aparelho, com tecnologia aberta: sem servidor, sem conta e
 - [Bergamot / Firefox Translations](https://github.com/mozilla/firefox-translations-models) (MPL-2.0): tradução offline inglês→português.
 - [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0): reconhecimento de texto (OCR).
 - [Wiktionary](https://www.wiktionary.org/) (CC BY-SA): definições do dicionário.
+- [fflate](https://github.com/101arrowz/fflate) (MIT): leitura dos arquivos EPUB.
 - Fontes [Literata](https://github.com/googlefonts/literata) e [Inter](https://github.com/rsms/inter) (OFL-1.1).

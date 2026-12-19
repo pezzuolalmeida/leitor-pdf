@@ -27,7 +27,7 @@ export async function renderThumb(pdf, width = 160) {
 const LIG = { 'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'ft', 'ﬆ': 'st' };
 const SUP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
 const fixText = (s) => s.replace(/[ﬀ-ﬆ]/g, (c) => LIG[c] || c).replace(/\s+/g, ' ');
-const toSup = (d) => d.replace(/\d/g, (c) => SUP[c]);
+export const toSup = (d) => d.replace(/\d/g, (c) => SUP[c]);
 
 // ---------- 0. Figuras e tabelas: onde a página tem imagens ou desenhos ----------
 const PAINT = new Set(['stroke', 'closeStroke', 'fill', 'eoFill', 'fillStroke', 'eoFillStroke', 'closeFillStroke', 'closeEOFillStroke'].map((k) => pdfjs.OPS[k]));
@@ -355,7 +355,7 @@ export async function extractBook(pdf, onProgress) {
 }
 
 // Seções (cortes em títulos ou a cada ~40 mil caracteres, para a tela ficar leve) e idioma.
-function finishModel(blocks, extra) {
+export function finishModel(blocks, extra) {
   const sections = [0];
   let acc = 0;
   blocks.forEach((b, i) => {

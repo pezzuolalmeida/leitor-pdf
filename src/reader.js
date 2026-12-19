@@ -7,6 +7,7 @@ import { lookup, searchUrl } from './dictionary.js';
 import { bookMarkdown, download, share } from './export.js';
 import { createEngine, batches, mozillaReady, builtInStatus } from './translate.js';
 import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelFromOcr } from './extract.js';
+import { extractEpub, EpubArchive } from './epub.js';
 
 const THEMES = [
   ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'],
@@ -19,6 +20,11 @@ export async function openReader(root, id) {
   const S = loadSettings();
   let pdf = null;
   const getPdf = async () => (pdf ||= await loadPdf(file));
+  const isEpub = meta.format === 'epub';
+  let epubArc = null;
+  const getEpub = async () => (epubArc ||= await EpubArchive.from(file));
+  // "pág. 12 do PDF" ou "cap. 3" (EPUB não tem páginas fixas)
+  const where = (b) => (isEpub ? `cap. ${blocks[b]?.page ?? 1}` : `pág. ${blocks[b]?.page ?? 1} do PDF`);
   let disposed = false;
 
   // ---------- estrutura da tela ----------
@@ -55,10 +61,11 @@ export async function openReader(root, id) {
       h('div', { class: 'bar-track' }, bar), h('div', { class: 'muted' }, 'Isso só acontece na primeira vez que você abre este PDF.')));
     app.append(loading);
     try {
-      model = await extractBook(await getPdf(), (p) => {
+      const onP = (p) => {
         bar.style.width = Math.round(p * 100) + '%';
         label.textContent = `Preparando o modo livro… ${Math.round(p * 100)}%`;
-      });
+      };
+      model = isEpub ? await extractEpub(file, onP) : await extractBook(await getPdf(), onP);
       await setModel(id, model);
     } catch (err) {
       console.error(err);
@@ -119,12 +126,12 @@ export async function openReader(root, id) {
   }
 
   function fillBlock(el, b) {
-    el.className = 'blk ' + blocks[b].t + (blocks[b].c ? ' c' : '') + (trOn && blocks[b].text && !showsTr(b) ? ' pending' : '');
+    el.className = 'blk ' + blocks[b].t + (blocks[b].c ? ' c' : '') + (blocks[b].nc ? ' nc' : '') + (trOn && blocks[b].text && !showsTr(b) ? ' pending' : '');
     el.replaceChildren();
     if (blocks[b].t === 'f') {
-      const [x0, y0, x1, y1] = blocks[b].box;
-      const img = h('img', { alt: `Figura da página ${blocks[b].page}`, width: Math.round(x1 - x0), height: Math.round(y1 - y0) });
-      el.append(img, h('figcaption', {}, `Figura · pág. ${blocks[b].page} · toque para ampliar`));
+      const [x0, y0, x1, y1] = blocks[b].box || [0, 0, blocks[b].w || 4, blocks[b].h || 3];
+      const img = h('img', { alt: `Figura · ${where(b)}`, class: blocks[b].box ? 'pdfcrop' : '', width: Math.round(x1 - x0), height: Math.round(y1 - y0) });
+      el.append(img, h('figcaption', {}, `Figura · ${where(b).replace(' do PDF', '')} · toque para ampliar`));
       figureURL(b, 2).then((u) => { img.src = u; }).catch(() => {});
       return;
     }
@@ -140,6 +147,18 @@ export async function openReader(root, id) {
   // ---------- figuras: recorte da página do PDF ----------
   const figCache = new Map();
   function figureURL(b, scale) {
+    if (blocks[b].src) { // EPUB: a imagem vem do próprio livro
+      const key = 'src:' + blocks[b].src;
+      if (!figCache.has(key)) {
+        figCache.set(key, getEpub().then((arc) => {
+          const data = arc.file(blocks[b].src);
+          if (!data) throw new Error('imagem não encontrada');
+          const type = /\.svg$/i.test(blocks[b].src) ? 'image/svg+xml' : /\.png$/i.test(blocks[b].src) ? 'image/png' : /\.gif$/i.test(blocks[b].src) ? 'image/gif' : /\.webp$/i.test(blocks[b].src) ? 'image/webp' : 'image/jpeg';
+          return URL.createObjectURL(new Blob([data], { type }));
+        }));
+      }
+      return figCache.get(key);
+    }
     const key = b + '@' + scale;
     if (!figCache.has(key)) {
       figCache.set(key, (async () => {
@@ -168,7 +187,7 @@ export async function openReader(root, id) {
       h('div', { class: 'row' },
         h('button', { class: 'btn', 'aria-label': 'Diminuir zoom', onClick: () => setZoom(zoom - 1) }, '−'),
         h('button', { class: 'btn', 'aria-label': 'Aumentar zoom', onClick: () => setZoom(zoom + 1) }, '+'),
-        h('button', { class: 'btn', onClick: () => { close(); goToPdfPage(blocks[b].page); } }, 'Ver a página inteira'))));
+        isEpub ? null : h('button', { class: 'btn', onClick: () => { close(); goToPdfPage(blocks[b].page); } }, 'Ver a página inteira'))));
   }
 
   function measure() {
@@ -265,7 +284,7 @@ export async function openReader(root, id) {
     range.value = Math.round(pct * 1000);
     const left = pageCount - 1 - page;
     const rest = left === 0 ? 'fim do capítulo' : left === 1 ? '1 pág. até o fim do capítulo' : `${left} págs. até o fim do capítulo`;
-    status.textContent = `${trOn ? 'Em português · ' : ''}${Math.round(pct * 100)}% · pág. ${blocks[b]?.page ?? 1} do PDF · ${rest}`;
+    status.textContent = `${trOn ? 'Em português · ' : ''}${Math.round(pct * 100)}% · ${where(b)} · ${rest}`;
   }
 
   let saveTimer = null;
@@ -506,7 +525,7 @@ export async function openReader(root, id) {
             sp?.classList.add('found');
             setTimeout(() => sp?.classList.remove('found'), 2500);
           });
-        } }, h('span', { class: 'hl-text' }, pre, h('mark', {}, hit), post), h('span', { class: 'muted' }, `pág. ${blocks[f.b].page} do PDF`)));
+        } }, h('span', { class: 'hl-text' }, pre, h('mark', {}, hit), post), h('span', { class: 'muted' }, where(f.b))));
       }
     };
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
@@ -527,7 +546,7 @@ export async function openReader(root, id) {
           items.map((i) => h('button', { class: 'hl-item', onClick: () => { close(); setMode('livro'); showBlock(i.b, !!i.tr === showsTr(i.b) ? i.s : null); } },
             h('span', { class: 'hl-text' }, i.text),
             i.note ? h('span', { class: 'hl-note' }, i.note) : null,
-            h('span', { class: 'muted' }, `pág. ${blocks[i.b]?.page ?? '?'} do PDF`))))
+            h('span', { class: 'muted' }, where(i.b)))))
       : h('p', { class: 'muted pad' }, 'Ainda não há destaques. Toque e segure uma frase para destacar.'));
   }
 
@@ -612,7 +631,7 @@ export async function openReader(root, id) {
       item('Buscar no livro', icon.search, openSearch),
       item('Sumário', icon.list, openToc),
       item('Destaques e notas', icon.mark, openHighlights),
-      mode === 'livro'
+      isEpub ? null : mode === 'livro'
         ? item('Ver PDF original', icon.file, () => setMode('pdf'))
         : item('Voltar ao modo livro', icon.book, () => setMode('livro')),
       foreign ? item('Tradução', icon.translate, openTranslateSheet) : null,
@@ -886,8 +905,11 @@ export async function openReader(root, id) {
   // Traduz os blocos [from, to) que faltam. O primeiro lote é pequeno para a página aparecer logo.
   async function ensureTranslated(from, to, gen) {
     const items = [];
-    for (let b = from; b < to; b++) if (tr[b] == null && blocks[b].text.trim()) items.push({ b, text: blocks[b].text });
+    // chamadas de nota (¹²³) saem antes de traduzir: o tradutor as transforma em números grudados no texto
+    for (let b = from; b < to; b++) if (tr[b] == null && blocks[b].text.trim()) items.push({ b, text: blocks[b].text.replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]+/g, '') });
     if (!items.length) return;
+    // traduções guardadas (ou vindas de um backup) aparecem sem o tradutor; ele só carrega se faltar algo
+    if (!engine && !(await ensureEngine())) throw engineError || new Error('o tradutor não iniciou');
     let first = [], size = 0;
     while (items.length && (first.length === 0 || size + items[0].text.length < 1500)) { size += items[0].text.length; first.push(items.shift()); }
     for (const batch of [first, ...batches(items)]) {
@@ -937,7 +959,7 @@ export async function openReader(root, id) {
   }
 
   async function setTranslated(on) {
-    if (on && !engine) {
+    if (on && !engine && !Object.keys(tr).length) { // com traduções guardadas, mostra já; o tradutor carrega se faltar algo
       trBtn.disabled = true;
       status.textContent = 'Preparando o tradutor…';
       const ok = await ensureEngine();
@@ -1065,8 +1087,8 @@ export async function openReader(root, id) {
   } else {
     const pos = await getPos(id);
     // retoma em português se o livro estava traduzido e o tradutor pode iniciar sem toque
-    if (foreign && meta.translated && ((await mozillaReady()) || (await builtInStatus(model.lang)) === 'available') && (await ensureEngine())) {
-      trOn = true;
+    if (foreign && meta.translated && (Object.keys(tr).length || (await mozillaReady()) || (await builtInStatus(model.lang)) === 'available')) {
+      trOn = true; // o tradutor em si só é carregado quando faltar algum parágrafo
       updateTrBtn();
     }
     const pb = Math.min(pos?.b || 0, Math.max(0, blocks.length - 1));
@@ -1088,5 +1110,6 @@ export async function openReader(root, id) {
     resizeObs.disconnect();
     pdfObserver?.disconnect();
     pdf?.destroy();
+    for (const [k, v] of figCache) if (k.startsWith('src:')) v.then((u) => URL.revokeObjectURL(u)).catch(() => {});
   };
 }

@@ -1,18 +1,29 @@
 import { h, icon, toast, sheet } from './ui.js';
 import { listBooks, saveBookMeta, setFile, removeBook, bookIdFor, getBookMeta } from './store.js';
 import { loadPdf, renderThumb } from './extract.js';
+import { isEpub, epubInfo } from './epub.js';
 import { allMarkdown, download, share } from './export.js';
+import { createBackup, restoreBackup, markBackupDone, lastBackupAt, backupReminderDue, snoozeReminder } from './backup.js';
 
 export async function importFiles(files) {
   let lastId = null;
   for (const file of files) {
-    if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name || '')) {
-      toast(`“${file.name}” não é um PDF.`);
+    const epub = isEpub(file);
+    if (!epub && !/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name || '')) {
+      toast(`“${file.name}” não é um PDF nem um EPUB.`);
       continue;
     }
     try {
       const id = await bookIdFor(file);
       if (await getBookMeta(id)) { lastId = id; continue; }
+      if (epub) {
+        const info = await epubInfo(file);
+        const fileTitle = (file.name || 'Livro').replace(/\.epub$/i, '').replace(/[_]+/g, ' ').trim();
+        await setFile(id, file);
+        await saveBookMeta({ id, format: 'epub', title: info.title || fileTitle, author: info.author, pages: info.chapters, cover: info.cover, addedAt: Date.now(), progress: 0 });
+        lastId = id;
+        continue;
+      }
       const pdf = await loadPdf(file);
       const info = await pdf.getMetadata().catch(() => ({}));
       const metaTitle = (info?.info?.Title || '').trim();
@@ -25,7 +36,7 @@ export async function importFiles(files) {
       lastId = id;
     } catch (err) {
       console.error(err);
-      toast(`Não consegui abrir “${file.name}”.`);
+      toast(err.drm ? err.message : `Não consegui abrir “${file.name}”.`, err.drm ? 6000 : 2600);
     }
   }
   return lastId;
@@ -33,7 +44,7 @@ export async function importFiles(files) {
 
 export async function renderLibrary(root) {
   const books = await listBooks();
-  const input = h('input', { type: 'file', accept: 'application/pdf,.pdf', multiple: true, hidden: true,
+  const input = h('input', { type: 'file', accept: 'application/pdf,.pdf,application/epub+zip,.epub', multiple: true, hidden: true,
     onChange: async () => {
       const files = [...input.files];
       if (!files.length) return;
@@ -44,8 +55,12 @@ export async function renderLibrary(root) {
       else renderLibrary(root);
     } });
   const addBtn = h('button', { class: 'btn primary', onClick: () => input.click() },
-    h('span', { html: icon.plus }), h('span', {}, 'Adicionar PDF'));
+    h('span', { html: icon.plus }), h('span', {}, 'Adicionar'));
 
+  const reminder = h('div', { class: 'reminder', hidden: true },
+    h('div', {}, h('b', {}, 'Faça um backup'), h('div', { class: 'muted' }, 'Seus livros e destaques ficam só neste celular.')),
+    h('button', { class: 'btn', onClick: () => openBackup() }, 'Fazer agora'),
+    h('button', { class: 'icon-btn', 'aria-label': 'Lembrar depois', html: icon.close, onClick: () => { snoozeReminder(); reminder.hidden = true; } }));
   const list = books.length
     ? h('ul', { class: 'books' }, books.map((b) =>
         h('li', { class: 'book' },
@@ -53,24 +68,106 @@ export async function renderLibrary(root) {
             b.cover ? h('img', { class: 'cover', src: b.cover, alt: '' }) : h('div', { class: 'cover cover-empty', html: icon.file }),
             h('div', { class: 'book-info' },
               h('div', { class: 'book-title' }, b.title),
-              h('div', { class: 'book-sub' }, [b.author, `${b.pages} págs.`].filter(Boolean).join(' · ')),
+              h('div', { class: 'book-sub' }, [b.author, b.format === 'epub' ? `EPUB · ${b.pages} cap.` : `${b.pages} págs.`].filter(Boolean).join(' · ')),
               h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: { width: Math.round((b.progress || 0) * 100) + '%' } })),
               h('div', { class: 'book-sub' }, b.progress ? `${Math.round(b.progress * 100)}% lido` : 'Não iniciado'))),
           h('button', { class: 'icon-btn', 'aria-label': `Opções de ${b.title}`, html: icon.more, onClick: () => bookMenu(b, root) }))))
     : h('div', { class: 'empty' },
         h('p', { class: 'empty-title' }, 'Sua biblioteca está vazia'),
-        h('p', {}, 'Toque em “Adicionar PDF” para escolher um arquivo do celular.'),
+        h('p', {}, 'Toque em “Adicionar” para escolher um PDF ou EPUB do celular.'),
         h('p', {}, 'Com o app instalado, você também pode tocar em Compartilhar no WhatsApp ou no Drive e escolher “Leitor”.'));
 
   root.replaceChildren(
     h('div', { class: 'library' },
       h('header', { class: 'lib-head' }, h('h1', {}, 'Biblioteca'),
         h('div', { class: 'lib-actions' },
-          books.length ? h('button', { class: 'icon-btn', 'aria-label': 'Exportar destaques e notas', html: icon.share, onClick: () => exportAll() }) : null,
+          h('button', { class: 'icon-btn', 'aria-label': 'Mais opções da biblioteca', html: icon.more, onClick: () => libraryMenu(root, books.length) }),
           addBtn),
         input),
+      reminder,
       list,
-      h('p', { class: 'privacy' }, 'Seus PDFs ficam só neste aparelho.')));
+      h('p', { class: 'privacy' }, 'Seus livros ficam só neste aparelho. Faça backup de vez em quando: ⋮ › Fazer backup.')));
+  if (await backupReminderDue()) {
+    reminder.hidden = false;
+  }
+}
+
+function libraryMenu(root, count) {
+  const item = (label, ic, fn) => h('button', { class: 'menu-item', onClick: () => { close(); fn(); } }, h('span', { html: ic }), label);
+  const last = lastBackupAt();
+  const close = sheet('Biblioteca', h('div', { class: 'menu' },
+    count ? item('Exportar destaques e notas', icon.share, exportAll) : null,
+    count ? item('Fazer backup', icon.save, () => openBackup()) : null,
+    item('Restaurar backup', icon.restore, () => pickRestore(root)),
+    h('p', { class: 'muted pad' }, last ? `Último backup: ${new Date(last).toLocaleDateString('pt-BR')}.` : 'Você ainda não fez nenhum backup.')));
+}
+
+const fmtSize = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(n > 1e8 ? 0 : 1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+
+async function openBackup() {
+  let withFiles = true;
+  const info = h('p', { class: 'muted' }, 'Calculando…');
+  const refresh = async () => {
+    const b = await createBackup({ withFiles });
+    info.textContent = `${b.books} livro(s), ${b.highlights} destaque(s) · arquivo de ${fmtSize(b.bytes)}.`;
+  };
+  const save = h('button', { class: 'btn primary', onClick: async () => {
+    save.disabled = true;
+    const b = await createBackup({ withFiles });
+    const file = new File([b.blob], b.name, { type: 'application/octet-stream' });
+    let shared = false;
+    try {
+      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: 'Backup do Leitor' }); shared = true; }
+    } catch (err) { if (err?.name === 'AbortError') { save.disabled = false; return; } }
+    if (!shared) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b.blob);
+      a.download = b.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+    markBackupDone();
+    close();
+    toast(shared ? 'Backup enviado' : `Backup salvo em Downloads (${b.name})`, 4500);
+  } }, 'Salvar backup');
+  const close = sheet('Fazer backup', h('div', { class: 'settings help' },
+    h('p', {}, 'Guarda num único arquivo os seus livros, destaques, notas, progresso, traduções e textos reconhecidos. Use para trocar de celular ou não perder nada se o app for apagado.'),
+    h('label', { class: 'toggle' },
+      h('span', {}, h('span', { class: 'tl' }, 'Incluir os arquivos dos livros'), h('span', { class: 'muted' }, 'Arquivo maior, mas restaura tudo em outro celular')),
+      h('input', { type: 'checkbox', checked: true, onChange: (e) => { withFiles = e.target.checked; refresh(); } })),
+    info,
+    save,
+    h('p', { class: 'muted' }, 'Para guardar no Google Drive: depois de salvo, abra o app Arquivos › Downloads, toque no arquivo .leitor e compartilhe com o Drive.')));
+  refresh();
+}
+
+function pickRestore(root) {
+  const input = h('input', { type: 'file', accept: '.leitor,application/octet-stream', hidden: true });
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    if (!file) return;
+    const label = h('p', { class: 'muted' }, 'Lendo o backup…');
+    const close = sheet('Restaurar backup', h('div', { class: 'settings' }, label));
+    try {
+      const r = await restoreBackup(file, (p) => { label.textContent = `Restaurando… ${Math.round(p * 100)}%`; });
+      close();
+      const parts = [];
+      if (r.added) parts.push(`${r.added} livro(s) novo(s)`);
+      if (r.updated) parts.push(`${r.updated} atualizado(s)`);
+      if (r.highlights) parts.push(`${r.highlights} destaque(s)`);
+      toast(parts.length ? `Restaurado: ${parts.join(', ')}.` : 'Nada novo nesse backup: tudo já estava aqui.', 5000);
+      if (r.skipped) setTimeout(() => toast(`${r.skipped} livro(s) ficaram de fora porque o backup não tinha o arquivo deles.`, 6000), 5200);
+      renderLibrary(root);
+    } catch (err) {
+      console.error(err);
+      label.textContent = err.message || 'Não consegui ler esse arquivo.';
+    }
+  });
+  document.body.append(input);
+  input.click();
+  setTimeout(() => input.remove(), 60000);
 }
 
 function bookMenu(b, root) {

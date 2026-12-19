@@ -37,10 +37,10 @@ async function receiveShared() {
   for (const req of reqs) {
     const res = await cache.match(req);
     const name = decodeURIComponent(res.headers.get('X-Filename') || 'documento.pdf');
-    files.push(new File([await res.blob()], name, { type: 'application/pdf' }));
+    files.push(new File([await res.blob()], name, { type: /\.epub$/i.test(name) ? 'application/epub+zip' : 'application/pdf' }));
     await cache.delete(req);
   }
-  toast('Recebendo PDF…');
+  toast('Recebendo livro…');
   const id = await importFiles(files);
   history.replaceState(null, '', location.pathname + (id ? '#/ler/' + id : '#/'));
 }

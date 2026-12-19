@@ -20,7 +20,7 @@
     "enctype": "multipart/form-data",
     "params": {
       "title": "title",
-      "files": [{ "name": "pdf", "accept": ["application/pdf", ".pdf"] }]
+      "files": [{ "name": "pdf", "accept": ["application/pdf", ".pdf", "application/epub+zip", ".epub"] }]
     }
   }
 }
