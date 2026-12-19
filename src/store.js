@@ -51,6 +51,9 @@ const DEFAULTS = {
   ruler: false,
   tipsSeen: false,
   librarySort: 'recent',
+  libraryShelf: 'todos',
+  dailyGoal: 15, // minutos por dia (leitura + escuta); 0 = sem meta
+  yearGoal: 0, // livros por ano; 0 = sem meta
   rate: 1,
   voices: {},
   skipNotes: true,

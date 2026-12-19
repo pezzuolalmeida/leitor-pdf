@@ -8,6 +8,7 @@ import { bookMarkdown, download, share } from './export.js';
 import { createEngine, batches, mozillaReady, builtInStatus } from './translate.js';
 import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelFromOcr } from './extract.js';
 import { extractEpub, EpubArchive } from './epub.js';
+import { startTracking, markFinished } from './stats.js';
 
 const THEMES = [
   ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'], ['contraste', 'Contraste'],
@@ -115,6 +116,11 @@ export async function openReader(root, id, opts = {}) {
     loading.remove();
   }
   if (disposed) return () => {};
+  const tracker = startTracking(id, {
+    isListening: () => { try { return narr.isPlaying(); } catch { return false; } },
+    goalMinutes: () => loadSettings().dailyGoal || 0,
+    onGoal: () => toast(`Meta de hoje cumprida: ${loadSettings().dailyGoal} min de leitura!`, 4500),
+  });
   const blocks = model.blocks;
   let lastH = -1;
   const chapterIdx = blocks.map((x, i) => (x.t === 'h' ? (lastH = i) : lastH));
@@ -381,6 +387,7 @@ export async function openReader(root, id, opts = {}) {
   let scrollTick = null;
   viewport.addEventListener('scroll', () => {
     if (!scrollMode) return;
+    tracker.activity();
     if (!scrollTick) scrollTick = requestAnimationFrame(() => { scrollTick = null; updateStatus(); savePosSoon(); ruler.follow(); });
   }, { passive: true });
 
@@ -406,14 +413,33 @@ export async function openReader(root, id, opts = {}) {
     if (chapterEl.textContent !== name) chapterEl.textContent = name;
   }
 
-  let saveTimer = null;
+  // última página do último trecho (ou fim da rolagem)
+  function atEnd() {
+    if (secs()[sec + 1] != null) return false;
+    if (scrollMode) return viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 8;
+    return page >= pageCount - 1;
+  }
+  let saveTimer = null, lastChars = null, finishedNow = meta.shelf === 'lido';
   function savePosNow() {
     clearTimeout(saveTimer);
     saveTimer = null;
     if (disposed || mode !== 'livro' || !blocks.length || !pagesEl.isConnected) return;
     const { b, s } = anchor();
     setPos(id, { b, s, tr: showsTr(b) });
-    saveBookMeta({ id, progress: cum[b] / total, openedAt: Date.now() });
+    const progress = cum[b] / total;
+    const upd = { id, progress, openedAt: Date.now() };
+    // quem volta a ler um livro da estante "Quero ler" ou "Pausados" passa a "Lendo"
+    if (lastChars != null && cum[b] > lastChars && (!meta.shelf || meta.shelf === 'quero' || meta.shelf === 'pausado')) { upd.shelf = 'lendo'; meta.shelf = 'lendo'; }
+    if (lastChars != null) tracker.progress(cum[b] - lastChars);
+    lastChars = cum[b];
+    // chegou ao fim: vai para "Lidos" e conta no ano
+    if (!finishedNow && (progress >= 0.985 || atEnd())) {
+      finishedNow = true;
+      upd.shelf = 'lido'; upd.finishedAt = Date.now(); meta.shelf = 'lido';
+      markFinished(id);
+      toast('Fim do livro! Ele foi para a estante Lidos.', 4000);
+    }
+    saveBookMeta(upd);
   }
   function savePosSoon() {
     clearTimeout(saveTimer);
@@ -530,6 +556,7 @@ export async function openReader(root, id, opts = {}) {
   }
   viewport.addEventListener('contextmenu', (e) => e.preventDefault());
   viewport.addEventListener('pointerdown', (e) => {
+    tracker.activity();
     if (notePop) { notePop.remove(); notePop = null; down = null; swallowTap = true; return; }
     down = { x: e.clientX, y: e.clientY };
     longPressed = false;
@@ -576,6 +603,7 @@ export async function openReader(root, id, opts = {}) {
     e.deltaY > 0 ? next() : prev();
   }, { passive: true });
   const onKey = (e) => {
+    tracker.activity();
     if (document.querySelector('.sheet-wrap') || mode !== 'livro') return;
     if (['ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); next(); }
     if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); prev(); }
@@ -1375,6 +1403,7 @@ export async function openReader(root, id, opts = {}) {
 
   return () => {
     if (saveTimer) savePosNow();
+    tracker.stop();
     if (trSaveTimer) { clearTimeout(trSaveTimer); setTranslation(id, tr); }
     disposed = true;
     engine?.destroy?.();

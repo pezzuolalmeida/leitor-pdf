@@ -5,6 +5,8 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 ## O que já faz
 
 - **Biblioteca** de **PDF e EPUB** com capa, progresso e arquivos guardados só no aparelho.
+- **Estantes e listas**: Lendo, Quero ler, Pausados e Lidos (o livro muda de estante sozinho ao começar e ao terminar), mais listas suas, como "Trabalho" ou "Faculdade".
+- **Estatísticas e metas**: tempo do dia somando leitura e escuta, meta diária com aviso, dias seguidos, livros lidos no ano com meta anual, ritmo em páginas por hora, gráfico dos últimos 7 dias (com tabela) e livros mais lidos no mês. Tudo fica no aparelho e vai junto no backup.
 - **Backup e restauração** num único arquivo `.leitor` (livros, destaques, notas, progresso, traduções e OCR), para trocar de celular sem perder nada. A restauração mescla, sem apagar, e o app lembra de fazer backup de vez em quando.
 - **Modo livro**: o texto do PDF vira páginas limpas, sem cabeçalho, rodapé e número de página. Junta as palavras partidas por hífen e reordena PDFs em duas colunas.
 - **Figuras e tabelas** aparecem no modo livro recortadas do próprio PDF, no lugar certo do texto; um toque abre ampliada.

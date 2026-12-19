@@ -4,6 +4,7 @@ import { listBooks, saveBookMeta, setFile, removeBook, bookIdFor, getBookMeta } 
 import { loadPdf, renderThumb } from './extract.js';
 import { isEpub, epubInfo } from './epub.js';
 import { allMarkdown, download, share } from './export.js';
+import { loadStats, dayKey, fmtMin } from './stats.js';
 import { createBackup, restoreBackup, markBackupDone, lastBackupAt, backupReminderDue, snoozeReminder } from './backup.js';
 
 export async function importFiles(files) {
@@ -44,6 +45,14 @@ export async function importFiles(files) {
 }
 
 const SORTS = { recent: 'Recentes', title: 'Título', progress: 'Progresso' };
+export const SHELVES = { lendo: 'Lendo', quero: 'Quero ler', pausado: 'Pausados', lido: 'Lidos' };
+export const shelfOf = (b) => b.shelf || ((b.progress || 0) > 0.002 ? 'lendo' : 'quero');
+const listsOf = (books) => [...new Set(books.flatMap((b) => b.lists || []))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+function inShelf(b, key) {
+  if (key === 'todos') return true;
+  if (key.startsWith('lista:')) return (b.lists || []).includes(key.slice(6));
+  return shelfOf(b) === key;
+}
 function sortBooks(books, how) {
   const by = {
     recent: (a, b) => (b.openedAt || b.addedAt || 0) - (a.openedAt || a.addedAt || 0),
@@ -55,9 +64,20 @@ function sortBooks(books, how) {
 
 export async function renderLibrary(root) {
   const S = loadSettings();
-  const books = sortBooks(await listBooks(), S.librarySort);
+  const all = sortBooks(await listBooks(), S.librarySort);
+  const lists = listsOf(all);
+  // estante escolhida que deixou de existir (lista apagada) volta para "Todos"
+  let shelf = S.libraryShelf || 'todos';
+  if (shelf.startsWith('lista:') && !lists.includes(shelf.slice(6))) shelf = 'todos';
+  const books = all.filter((b) => inShelf(b, shelf));
+  const stats = await loadStats();
+  const streakText = (() => { let n = 0; const d = new Date(); const tot = (k) => (stats.days?.[k]?.read || 0) + (stats.days?.[k]?.listen || 0);
+    if (tot(dayKey(d)) < 60) d.setDate(d.getDate() - 1);
+    while (tot(dayKey(d)) >= 60) { n++; d.setDate(d.getDate() - 1); }
+    return n > 1 ? `${n} dias seguidos` : 'Leitura de hoje'; })();
+  const todayMin = Math.round(((stats.days?.[dayKey()]?.read || 0) + (stats.days?.[dayKey()]?.listen || 0)) / 60);
   // "Continuar lendo": o livro aberto mais recentemente que ainda não terminou
-  const current = [...books].filter((b) => (b.progress || 0) > 0.002 && (b.progress || 0) < 0.995).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))[0];
+  const current = shelf !== 'todos' && shelf !== 'lendo' ? null : [...all].filter((b) => shelfOf(b) !== 'lido' && shelfOf(b) !== 'pausado').filter((b) => (b.progress || 0) > 0.002 && (b.progress || 0) < 0.995).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))[0];
   const input = h('input', { type: 'file', accept: 'application/pdf,.pdf,application/epub+zip,.epub', multiple: true, hidden: true,
     onChange: async () => {
       const files = [...input.files];
@@ -85,6 +105,17 @@ export async function renderLibrary(root) {
       h('div', { class: 'hero-actions' },
         h('a', { class: 'btn primary', href: '#/ler/' + current.id }, 'Continuar'),
         h('a', { class: 'btn', href: '#/ler/' + current.id + '?ouvir', 'aria-label': 'Ouvir a partir de onde parou' }, h('span', { html: icon.headphones }), 'Ouvir')))) : null;
+  const count = (k) => all.filter((b) => inShelf(b, k)).length;
+  const chip = (k, label) => h('button', { class: 'chip' + (shelf === k ? ' on' : ''), 'aria-pressed': shelf === k ? 'true' : 'false',
+    onClick: () => { S.libraryShelf = k; saveSettings(S); renderLibrary(root); } }, label, h('span', { class: 'chip-n' }, String(count(k))));
+  const chips = all.length ? h('div', { class: 'chips', role: 'group', 'aria-label': 'Estantes' },
+    chip('todos', 'Todos'),
+    ...Object.entries(SHELVES).filter(([k]) => k === 'lendo' || k === 'quero' || count(k)).map(([k, label]) => chip(k, label)),
+    ...lists.map((l) => chip('lista:' + l, l))) : null;
+  const goalChip = all.length ? h('a', { class: 'goal-chip' + (S.dailyGoal && todayMin >= S.dailyGoal ? ' done' : ''), href: '#/estatisticas',
+    'aria-label': S.dailyGoal ? `Hoje: ${todayMin} de ${S.dailyGoal} minutos. Ver estatísticas` : `Hoje: ${todayMin} minutos. Ver estatísticas` },
+    S.dailyGoal ? h('span', { class: 'ring', style: { '--p': Math.min(1, todayMin / S.dailyGoal) } }) : null,
+    h('span', {}, S.dailyGoal ? `${todayMin}/${S.dailyGoal} min` : `${fmtMin(todayMin * 60)} hoje`)) : null;
   const sortSeg = books.length > 1 ? h('div', { class: 'seg small', role: 'group', 'aria-label': 'Ordenar' }, Object.entries(SORTS).map(([k, label]) =>
     h('button', { class: S.librarySort === k ? 'on' : '', 'aria-pressed': S.librarySort === k ? 'true' : 'false', onClick: () => { S.librarySort = k; saveSettings(S); renderLibrary(root); } }, label))) : null;
   const list = books.length
@@ -96,8 +127,10 @@ export async function renderLibrary(root) {
               h('div', { class: 'book-title' }, b.title),
               h('div', { class: 'book-sub' }, [b.author, b.format === 'epub' ? `EPUB · ${b.pages} cap.` : `${b.pages} págs.`].filter(Boolean).join(' · ')),
               h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: { width: Math.round((b.progress || 0) * 100) + '%' } })),
-              h('div', { class: 'book-sub' }, b.progress ? `${Math.round(b.progress * 100)}% lido` : 'Não iniciado'))),
+              h('div', { class: 'book-sub' }, shelfOf(b) === 'lido' ? 'Concluído' + (b.finishedAt ? ' em ' + new Date(b.finishedAt).toLocaleDateString('pt-BR') : '')
+                : shelfOf(b) === 'pausado' ? `Pausado · ${Math.round((b.progress || 0) * 100)}%` : b.progress ? `${Math.round(b.progress * 100)}% lido` : 'Não iniciado'))),
           h('button', { class: 'icon-btn', 'aria-label': `Opções de ${b.title}`, html: icon.more, onClick: () => bookMenu(b, root) }))))
+    : all.length ? h('p', { class: 'empty-shelf muted' }, 'Nenhum livro nesta estante ainda. Toque em ⋮ ao lado de um livro para escolher a estante.')
     : h('div', { class: 'empty' },
         h('h2', { class: 'empty-title' }, 'Boas-vindas ao Leitor'),
         h('p', {}, 'Seus PDFs e EPUBs, confortáveis de ler e de ouvir. Tudo fica neste celular, de graça.'),
@@ -113,14 +146,16 @@ export async function renderLibrary(root) {
     h('div', { class: 'library' },
       h('header', { class: 'lib-head' }, h('h1', {}, 'Biblioteca'),
         h('div', { class: 'lib-actions' },
-          h('button', { class: 'icon-btn', 'aria-label': 'Mais opções da biblioteca', html: icon.more, onClick: () => libraryMenu(root, books.length) }),
+          h('button', { class: 'icon-btn', 'aria-label': 'Mais opções da biblioteca', html: icon.more, onClick: () => libraryMenu(root, all.length) }),
           addBtn),
         input),
+      goalChip ? h('div', { class: 'lib-sub' }, goalChip, h('span', { class: 'muted' }, S.dailyGoal && todayMin >= S.dailyGoal ? 'Meta de hoje cumprida' : streakText)) : null,
       reminder,
       hero,
-      books.length ? h('div', { class: 'list-head' }, h('h2', {}, `Todos os livros · ${books.length}`), sortSeg) : null,
+      chips,
+      books.length ? h('div', { class: 'list-head' }, h('h2', {}, `${shelf === 'todos' ? 'Todos os livros' : shelf.startsWith('lista:') ? shelf.slice(6) : SHELVES[shelf]} · ${books.length}`), sortSeg) : null,
       list,
-      books.length ? h('p', { class: 'privacy' }, 'Seus livros ficam só neste aparelho. Faça backup de vez em quando: ⋮ › Fazer backup.') : null));
+      all.length ? h('p', { class: 'privacy' }, 'Seus livros ficam só neste aparelho. Faça backup de vez em quando: ⋮ › Fazer backup.') : null));
   if (await backupReminderDue()) {
     reminder.hidden = false;
   }
@@ -130,6 +165,7 @@ function libraryMenu(root, count) {
   const item = (label, ic, fn) => h('button', { class: 'menu-item', onClick: () => { close(); fn(); } }, h('span', { html: ic }), label);
   const last = lastBackupAt();
   const close = sheet('Biblioteca', h('div', { class: 'menu' },
+    item('Estatísticas e metas', icon.chart, () => { location.hash = '#/estatisticas'; }),
     count ? item('Exportar destaques e notas', icon.share, exportAll) : null,
     count ? item('Fazer backup', icon.save, () => openBackup()) : null,
     item('Restaurar backup', icon.restore, () => pickRestore(root)),
@@ -204,9 +240,39 @@ function pickRestore(root) {
   setTimeout(() => input.remove(), 60000);
 }
 
-function bookMenu(b, root) {
+async function bookMenu(b, root) {
+  let changed = false;
+  const current = shelfOf(b);
+  const shelfSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Estante' }, Object.entries(SHELVES).map(([k, label]) =>
+    h('button', { class: current === k ? 'on' : '', 'aria-pressed': current === k ? 'true' : 'false', onClick: async (e) => {
+      for (const x of shelfSeg.children) { x.classList.remove('on'); x.setAttribute('aria-pressed', 'false'); }
+      e.currentTarget.classList.add('on'); e.currentTarget.setAttribute('aria-pressed', 'true');
+      const upd = { id: b.id, shelf: k };
+      if (k === 'lido' && !b.finishedAt) { upd.finishedAt = Date.now(); const { markFinished } = await import('./stats.js'); markFinished(b.id); }
+      if (k !== 'lido' && b.finishedAt) { upd.finishedAt = null; const { unmarkFinished } = await import('./stats.js'); unmarkFinished(b.id); }
+      Object.assign(b, upd);
+      await saveBookMeta(upd);
+      changed = true;
+    } }, label)));
+  const mine = new Set(b.lists || []);
+  const allLists = listsOf(await listBooks());
+  const listBox = h('div', { class: 'list-checks' });
+  const saveLists = async () => { b.lists = [...mine]; await saveBookMeta({ id: b.id, lists: b.lists }); changed = true; };
+  const drawLists = () => listBox.replaceChildren(...[...new Set([...allLists, ...mine])].sort((a, c) => a.localeCompare(c, 'pt-BR')).map((l) =>
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: mine.has(l), onChange: (e) => { e.target.checked ? mine.add(l) : mine.delete(l); saveLists(); } }), h('span', {}, l))));
+  drawLists();
+  const newList = h('input', { class: 'text-input', type: 'text', maxlength: 30, placeholder: 'Nova lista (ex.: Trabalho, Faculdade)', 'aria-label': 'Nome da nova lista',
+    onKeydown: (e) => { if (e.key === 'Enter') addList(); } });
+  const addList = () => {
+    const name = newList.value.trim().replace(/\s+/g, ' ');
+    if (!name) return;
+    mine.add(name); newList.value = ''; drawLists(); saveLists();
+  };
   const close = sheet(b.title, h('div', { class: 'menu' },
     h('a', { class: 'menu-item', href: '#/ler/' + b.id, onClick: () => close() }, h('span', { html: icon.book }), 'Abrir'),
+    h('div', { class: 'menu-section' }, h('div', { class: 'set-h' }, 'Estante'), shelfSeg),
+    h('div', { class: 'menu-section' }, h('div', { class: 'set-h' }, 'Listas'), listBox,
+      h('div', { class: 'row-input' }, newList, h('button', { class: 'btn', onClick: addList }, 'Adicionar'))),
     h('button', { class: 'menu-item danger', onClick: async (e) => {
       const btn = e.currentTarget;
       // confirmação dentro do próprio painel: segundo toque apaga
@@ -216,10 +282,11 @@ function bookMenu(b, root) {
         return;
       }
       await removeBook(b.id);
+      changed = false;
       close();
       toast('Livro removido');
       renderLibrary(root);
-    } }, h('span', { html: icon.trash }), h('span', {}, 'Remover da biblioteca'))));
+    } }, h('span', { html: icon.trash }), h('span', {}, 'Remover da biblioteca'))), { onClose: () => { if (changed && location.hash.replace(/^#\/?$/, '') === '') renderLibrary(root); } });
 }
 
 async function exportAll() {

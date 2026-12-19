@@ -7,6 +7,7 @@ import {
   listBooks, getBookMeta, saveBookMeta, getFile, setFile, getModel, setModel, getPos, setPos,
   getHighlights, setHighlights, getTranslation, setTranslation, getOcr, setOcr, loadSettings, saveSettings,
 } from './store.js';
+import { loadStats, mergeStats } from './stats.js';
 
 const MAGIC = 'LEITOR-BACKUP 1\n';
 const LAST_KEY = 'leitor.lastBackup';
@@ -41,7 +42,7 @@ export async function createBackup({ withFiles = true } = {}) {
     }
     books.push(entry);
   }
-  const index = new TextEncoder().encode(JSON.stringify({ app: 'Leitor', v: 1, createdAt: Date.now(), settings: loadSettings(), books }));
+  const index = new TextEncoder().encode(JSON.stringify({ app: 'Leitor', v: 1, createdAt: Date.now(), settings: loadSettings(), stats: await loadStats(), books }));
   const blob = new Blob([MAGIC, String(index.length) + '\n', index, ...parts], { type: 'application/octet-stream' });
   const date = new Date().toISOString().slice(0, 10);
   return { blob, name: `leitor-backup-${date}.leitor`, books: books.length, highlights, bytes: blob.size, fileBytes: bytes };
@@ -105,6 +106,7 @@ export async function restoreBackup(file, onProgress) {
     if (local) updated++; else added++;
     onProgress?.((i + 1) / index.books.length);
   }
+  await mergeStats(index.stats);
   // celular novo (biblioteca vazia): traz também as preferências de leitura
   if (wasEmpty && index.settings) saveSettings({ ...loadSettings(), ...index.settings });
   return { added, updated, highlights, skipped, createdAt: index.createdAt };
