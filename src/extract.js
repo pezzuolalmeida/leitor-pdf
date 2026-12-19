@@ -5,7 +5,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-export const MODEL_VERSION = 15;
+export const MODEL_VERSION = 16;
 
 export async function loadPdf(blob) {
   const data = new Uint8Array(await blob.arrayBuffer());
@@ -121,7 +121,9 @@ function readPage(items, W, H, ops) {
       }
       // número pequeno e elevado = chamada de nota de rodapé
       const t = it.str;
-      if (cur.text && it.size < line.size * 0.78 && /^\s*\d{1,3}\s*$/.test(t)) cur.text += toSup(t.trim());
+      // número menor e acima da linha = chamada de nota (cada programa desenha o "¹" de um tamanho)
+      const raised = it.y - line.y > it.size * 0.12;
+      if (cur.text && /^\s*\d{1,3}\s*$/.test(t) && (it.size < line.size * 0.78 || (it.size < line.size * 0.92 && raised))) cur.text += toSup(t.trim());
       else cur.text += t;
       cur.x2 = Math.max(cur.x2, it.x + it.w);
       if (it.size > cur.size && it.str.trim().length > 1) { cur.size = it.size; cur.y = it.y; }

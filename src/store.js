@@ -45,6 +45,12 @@ const DEFAULTS = {
   autoWarm: true,
   dim: 0,
   animate: true,
+  flow: 'page', // 'page' (virar páginas) ou 'scroll' (rolagem contínua)
+  transition: 'slide', // 'slide', 'fade' ou 'none'
+  letterSpacing: 0, // 0, 1, 2
+  ruler: false,
+  tipsSeen: false,
+  librarySort: 'recent',
   rate: 1,
   voices: {},
   skipNotes: true,
@@ -59,6 +65,8 @@ export function loadSettings() {
       delete saved.googleKey;
       localStorage.setItem('leitor.settings', JSON.stringify(saved));
     }
+    // configuração antiga: "animação ao virar página" desligada vira transição "nenhuma"
+    if (saved.animate === false && !saved.transition) saved.transition = 'none';
     return { ...DEFAULTS, ...saved };
   } catch {
     return { ...DEFAULTS };

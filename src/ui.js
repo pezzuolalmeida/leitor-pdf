@@ -46,9 +46,10 @@ export const icon = {
 };
 
 export function toast(msg, ms = 2600) {
+  document.querySelectorAll('.toast').forEach((x) => x.remove());
   const t = h('div', { class: 'toast', role: 'status' }, msg);
   document.body.append(t);
-  setTimeout(() => t.remove(), ms);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 200); }, ms);
 }
 
 // Painéis: o gesto/botão "voltar" do Android fecha o painel aberto, em vez de sair da tela.
@@ -65,15 +66,16 @@ export function closeAllSheets() {
 
 // Um painel aberto por toque longo: ao soltar o dedo, o celular gera um "clique" no mesmo ponto,
 // que cairia num botão do painel recém-aberto. Esse clique é ignorado.
-let pointerDown = false, armed = false, eatClickUntil = 0;
+// Só o clique no mesmo ponto em que o dedo saiu é ignorado: um toque de verdade logo em seguida vale.
+let pointerDown = false, armed = false, eatClickUntil = 0, upX = 0, upY = 0;
 document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
-document.addEventListener('pointerup', () => {
+document.addEventListener('pointerup', (e) => {
   pointerDown = false;
-  if (armed) { armed = false; eatClickUntil = Date.now() + 450; }
+  if (armed) { armed = false; eatClickUntil = Date.now() + 450; upX = e.clientX; upY = e.clientY; }
 }, true);
 document.addEventListener('pointercancel', () => { pointerDown = false; armed = false; }, true);
 document.addEventListener('click', (e) => {
-  if (Date.now() < eatClickUntil && e.target.closest?.('.sheet-wrap')) {
+  if (Date.now() < eatClickUntil && Math.hypot(e.clientX - upX, e.clientY - upY) < 16 && e.target.closest?.('.sheet-wrap')) {
     eatClickUntil = 0;
     e.preventDefault();
     e.stopPropagation();
@@ -112,7 +114,7 @@ export function sheet(title, body, { onClose } = {}) {
 }
 
 // Tema também na biblioteca, e a barra do sistema na mesma cor.
-const THEME_BG = { papel: '#F5EFE4', sepia: '#EBDDC3', noite: '#121212', eink: '#ECECE7' };
+const THEME_BG = { papel: '#F5EFE4', sepia: '#EBDDC3', noite: '#121212', eink: '#ECECE7', contraste: '#FFFFFF' };
 export function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_BG[theme] || THEME_BG.papel);

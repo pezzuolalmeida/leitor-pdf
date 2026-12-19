@@ -18,7 +18,7 @@ export function bookMarkdown(meta, hl, blocks = []) {
     md += `\n> ${i.text}\n`;
     if (i.note) md += `\n${i.note}\n`;
     const page = blocks[i.b]?.page;
-    md += `\n— ${page ? `${meta.format === 'epub' ? 'cap.' : 'pág.'} ${page}` : ''}${i.at ? `${page ? ', ' : ''}${new Date(i.at).toLocaleDateString('pt-BR')}` : ''}\n`;
+    md += `\n— ${page ? `${meta.format === 'epub' ? 'cap.' : 'pág.'} ${page}` : ''}${i.at ? `${page ? ', ' : ''}${new Date(i.at).toLocaleDateString('pt-BR')}` : ''}${i.color && i.color !== 'amarelo' ? ` · ${i.color}` : ''}\n`;
   }
   return md;
 }

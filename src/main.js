@@ -21,8 +21,8 @@ function route() {
     dispose?.();
     dispose = null;
     applyTheme(loadSettings().theme);
-    const m = location.hash.match(/^#\/ler\/([\w-]+)/);
-    if (m) dispose = await openReader(root, m[1]);
+    const m = location.hash.match(/^#\/ler\/([\w-]+)(\?ouvir)?/);
+    if (m) dispose = await openReader(root, m[1], { listen: !!m[2] });
     else await renderLibrary(root);
   }).catch((err) => { console.error(err); toast('Algo deu errado. Tente de novo.'); });
 }

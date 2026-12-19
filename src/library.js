@@ -1,4 +1,5 @@
 import { h, icon, toast, sheet } from './ui.js';
+import { loadSettings, saveSettings } from './store.js';
 import { listBooks, saveBookMeta, setFile, removeBook, bookIdFor, getBookMeta } from './store.js';
 import { loadPdf, renderThumb } from './extract.js';
 import { isEpub, epubInfo } from './epub.js';
@@ -42,8 +43,21 @@ export async function importFiles(files) {
   return lastId;
 }
 
+const SORTS = { recent: 'Recentes', title: 'Título', progress: 'Progresso' };
+function sortBooks(books, how) {
+  const by = {
+    recent: (a, b) => (b.openedAt || b.addedAt || 0) - (a.openedAt || a.addedAt || 0),
+    title: (a, b) => a.title.localeCompare(b.title, 'pt-BR'),
+    progress: (a, b) => (b.progress || 0) - (a.progress || 0),
+  }[how] || (() => 0);
+  return [...books].sort(by);
+}
+
 export async function renderLibrary(root) {
-  const books = await listBooks();
+  const S = loadSettings();
+  const books = sortBooks(await listBooks(), S.librarySort);
+  // "Continuar lendo": o livro aberto mais recentemente que ainda não terminou
+  const current = [...books].filter((b) => (b.progress || 0) > 0.002 && (b.progress || 0) < 0.995).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))[0];
   const input = h('input', { type: 'file', accept: 'application/pdf,.pdf,application/epub+zip,.epub', multiple: true, hidden: true,
     onChange: async () => {
       const files = [...input.files];
@@ -61,6 +75,18 @@ export async function renderLibrary(root) {
     h('div', {}, h('b', {}, 'Faça um backup'), h('div', { class: 'muted' }, 'Seus livros e destaques ficam só neste celular.')),
     h('button', { class: 'btn', onClick: () => openBackup() }, 'Fazer agora'),
     h('button', { class: 'icon-btn', 'aria-label': 'Lembrar depois', html: icon.close, onClick: () => { snoozeReminder(); reminder.hidden = true; } }));
+  const hero = current ? h('section', { class: 'hero', 'aria-label': 'Continuar lendo' },
+    current.cover ? h('img', { class: 'hero-cover', src: current.cover, alt: '' }) : h('div', { class: 'hero-cover cover-empty', html: icon.book }),
+    h('div', { class: 'hero-info' },
+      h('div', { class: 'eyebrow' }, 'Continuar lendo'),
+      h('div', { class: 'hero-title' }, current.title),
+      current.author ? h('div', { class: 'book-sub' }, current.author) : null,
+      h('div', { class: 'hero-progress' }, h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: { width: Math.round(current.progress * 100) + '%' } })), h('span', {}, `${Math.round(current.progress * 100)}%`)),
+      h('div', { class: 'hero-actions' },
+        h('a', { class: 'btn primary', href: '#/ler/' + current.id }, 'Continuar'),
+        h('a', { class: 'btn', href: '#/ler/' + current.id + '?ouvir', 'aria-label': 'Ouvir a partir de onde parou' }, h('span', { html: icon.headphones }), 'Ouvir')))) : null;
+  const sortSeg = books.length > 1 ? h('div', { class: 'seg small', role: 'group', 'aria-label': 'Ordenar' }, Object.entries(SORTS).map(([k, label]) =>
+    h('button', { class: S.librarySort === k ? 'on' : '', 'aria-pressed': S.librarySort === k ? 'true' : 'false', onClick: () => { S.librarySort = k; saveSettings(S); renderLibrary(root); } }, label))) : null;
   const list = books.length
     ? h('ul', { class: 'books' }, books.map((b) =>
         h('li', { class: 'book' },
@@ -73,9 +99,15 @@ export async function renderLibrary(root) {
               h('div', { class: 'book-sub' }, b.progress ? `${Math.round(b.progress * 100)}% lido` : 'Não iniciado'))),
           h('button', { class: 'icon-btn', 'aria-label': `Opções de ${b.title}`, html: icon.more, onClick: () => bookMenu(b, root) }))))
     : h('div', { class: 'empty' },
-        h('p', { class: 'empty-title' }, 'Sua biblioteca está vazia'),
-        h('p', {}, 'Toque em “Adicionar” para escolher um PDF ou EPUB do celular.'),
-        h('p', {}, 'Com o app instalado, você também pode tocar em Compartilhar no WhatsApp ou no Drive e escolher “Leitor”.'));
+        h('h2', { class: 'empty-title' }, 'Boas-vindas ao Leitor'),
+        h('p', {}, 'Seus PDFs e EPUBs, confortáveis de ler e de ouvir. Tudo fica neste celular, de graça.'),
+        h('ul', { class: 'features' },
+          h('li', {}, h('span', { html: icon.book }), h('span', {}, h('b', {}, 'Modo livro: '), 'o PDF vira texto ajustável, com temas e luz quente.')),
+          h('li', {}, h('span', { html: icon.headphones }), h('span', {}, h('b', {}, 'Ouvir: '), 'o app lê em voz alta e vira as páginas sozinho.')),
+          h('li', {}, h('span', { html: icon.translate }), h('span', {}, h('b', {}, 'Traduzir: '), 'livros em inglês em português, sem internet.')),
+          h('li', {}, h('span', { html: icon.mark }), h('span', {}, h('b', {}, 'Destacar: '), 'marque trechos com cores e exporte suas notas.'))),
+        h('button', { class: 'btn primary big', onClick: () => input.click() }, h('span', { html: icon.plus }), 'Adicionar meu primeiro livro'),
+        h('p', { class: 'muted' }, 'Dica: com o app instalado, você também pode tocar em Compartilhar no WhatsApp ou no Drive e escolher “Leitor”.'));
 
   root.replaceChildren(
     h('div', { class: 'library' },
@@ -85,8 +117,10 @@ export async function renderLibrary(root) {
           addBtn),
         input),
       reminder,
+      hero,
+      books.length ? h('div', { class: 'list-head' }, h('h2', {}, `Todos os livros · ${books.length}`), sortSeg) : null,
       list,
-      h('p', { class: 'privacy' }, 'Seus livros ficam só neste aparelho. Faça backup de vez em quando: ⋮ › Fazer backup.')));
+      books.length ? h('p', { class: 'privacy' }, 'Seus livros ficam só neste aparelho. Faça backup de vez em quando: ⋮ › Fazer backup.') : null));
   if (await backupReminderDue()) {
     reminder.hidden = false;
   }

@@ -14,9 +14,13 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 - **Dicionário**: toque e segure uma palavra para ver o significado (Wiktionary), com atalho para pesquisar no Google.
 - **Tablet ou celular deitado**: duas páginas lado a lado, como um livro aberto.
 - **Conforto visual**: temas Papel, Sépia, Noite e E-ink, tamanho e tipo de letra, espaço entre linhas, margens, luz quente (automática à noite) e opção de escurecer além do mínimo da tela.
-- **Virar páginas** tocando nas laterais ou deslizando o dedo.
+- **Virar páginas** tocando nas laterais ou deslizando o dedo, com transição deslizar, esmaecer ou nenhuma — ou **rolagem contínua**, se preferir.
+- **Notas de rodapé e referências em pop-up**: toque no ¹ ou no [12] e veja a nota sem sair da página.
+- **"Onde parei"**: ao voltar a um livro depois de um tempo, um resumo do último trecho lido e dos seus destaques (sem IA).
+- **Régua de foco**: destaca a linha que você está lendo e esmaece o resto.
+- **Acessibilidade de leitura**: fonte para dislexia (OpenDyslexic), fonte legível (Atkinson Hyperlegible), espaço entre letras e tema de alto contraste.
 - **Ouvir**: leitura em voz alta com as vozes do Android, destacando a frase lida e virando as páginas sozinha. Tem velocidade, timer e pula chamadas de nota e links.
-- **Destaques e notas**: toque e segure uma frase. Exporte tudo, organizado por livro e capítulo, para Notion, Obsidian, Google Docs ou e-mail (.md).
+- **Destaques coloridos e notas** (amarelo, verde, azul, rosa, com filtro por cor): toque e segure uma frase. Exporte tudo, organizado por livro e capítulo, para Notion, Obsidian, Google Docs ou e-mail (.md).
 - **Tela escura enquanto ouve**: a tela fica preta (gasta pouca bateria) e a voz não para; e um guia para liberar o app na bateria do Android.
 - **Ouvir e folhear ao mesmo tempo**: se você virar a página durante a narração, a voz continua e um botão leva de volta a ela.
 - **Sumário**, pelo índice do PDF ou pelos títulos encontrados.
@@ -48,4 +52,4 @@ Tudo roda no próprio aparelho, com tecnologia aberta: sem servidor, sem conta e
 - [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0): reconhecimento de texto (OCR).
 - [Wiktionary](https://www.wiktionary.org/) (CC BY-SA): definições do dicionário.
 - [fflate](https://github.com/101arrowz/fflate) (MIT): leitura dos arquivos EPUB.
-- Fontes [Literata](https://github.com/googlefonts/literata) e [Inter](https://github.com/rsms/inter) (OFL-1.1).
+- Fontes [Literata](https://github.com/googlefonts/literata), [Inter](https://github.com/rsms/inter), [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/) e [OpenDyslexic](https://opendyslexic.org/) (OFL-1.1).

@@ -10,10 +10,20 @@ import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelF
 import { extractEpub, EpubArchive } from './epub.js';
 
 const THEMES = [
-  ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'],
+  ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'], ['contraste', 'Contraste'],
 ];
+const COLORS = [['amarelo', 'Amarelo'], ['verde', 'Verde'], ['azul', 'Azul'], ['rosa', 'Rosa']];
+const colorName = (c) => (COLORS.find(([v]) => v === c) || COLORS[0])[1].toLowerCase();
+const SUPS = '¹²³⁴⁵⁶⁷⁸⁹⁰';
+const supToNum = (s) => [...s].map((c) => (SUPS.indexOf(c) === 9 ? 0 : SUPS.indexOf(c) + 1)).join('');
+const ago = (t) => {
+  const h = (Date.now() - t) / 36e5;
+  if (h < 24) return `há ${Math.max(1, Math.round(h))} hora${Math.round(h) > 1 ? 's' : ''}`;
+  const d = Math.round(h / 24);
+  return d === 1 ? 'ontem' : `há ${d} dias`;
+};
 
-export async function openReader(root, id) {
+export async function openReader(root, id, opts = {}) {
   const meta = await getBookMeta(id);
   if (!meta) { location.hash = '#/'; return () => {}; }
   const file = await getFile(id);
@@ -29,6 +39,8 @@ export async function openReader(root, id) {
 
   // ---------- estrutura da tela ----------
   const pagesEl = h('div', { class: 'pages' });
+  const chapterEl = h('div', { class: 'chapter-name' });
+  const ticks = h('div', { class: 'ticks', 'aria-hidden': 'true' });
   const viewport = h('main', { class: 'viewport', 'aria-label': 'Texto do livro' }, pagesEl);
   const pdfView = h('div', { class: 'pdfview', hidden: true });
   const status = h('div', { class: 'status', 'aria-live': 'polite' });
@@ -37,15 +49,42 @@ export async function openReader(root, id) {
   const listenBtn = h('button', { class: 'listen', 'aria-label': 'Ouvir a partir daqui', html: icon.headphones });
   const top = h('header', { class: 'bar top' },
     h('a', { class: 'icon-btn', href: '#/', 'aria-label': 'Voltar à biblioteca', html: icon.back }),
-    h('div', { class: 'title' }, meta.title),
+    h('div', { class: 'title' }, h('div', { class: 'book-name' }, meta.title), chapterEl),
     trBtn,
     h('button', { class: 'icon-btn aa', 'aria-label': 'Texto e luz', onClick: () => openSettings() }, 'Aa'),
     h('button', { class: 'icon-btn', 'aria-label': 'Mais opções', html: icon.more, onClick: () => openMore() }));
-  const bottom = h('footer', { class: 'bar bottom' }, h('div', { class: 'range-wrap' }, range), listenBtn);
+  const bottom = h('footer', { class: 'bar bottom' }, h('div', { class: 'range-wrap' }, ticks, range), listenBtn);
   const audio = buildAudioBar();
   const warm = h('div', { class: 'overlay warm', 'aria-hidden': 'true' });
   const dim = h('div', { class: 'overlay dim', 'aria-hidden': 'true' });
-  const app = h('div', { class: 'reader' }, top, viewport, pdfView, status, bottom, audio.el, warm, dim);
+  // Régua de foco: uma faixa clara na linha que você está lendo; o resto da página esmaece.
+  const ruler = (() => {
+    const dimTop = h('div', { class: 'ruler-dim top' }), band = h('div', { class: 'ruler-band' }), dimBot = h('div', { class: 'ruler-dim bottom' });
+    const el = h('div', { class: 'ruler', 'aria-hidden': 'true', hidden: true }, dimTop, band, dimBot);
+    let y = null;
+    const bandH = () => S.fontSize * S.lineHeight * 2 + 10;
+    const place = (ny) => {
+      const cs = getComputedStyle(viewport);
+      const min = parseFloat(cs.paddingTop) - 6;
+      const max = viewport.clientHeight - parseFloat(cs.paddingBottom) - bandH() + 6;
+      y = Math.max(min, Math.min(max, ny));
+      dimTop.style.height = y + 'px';
+      band.style.top = y + 'px';
+      band.style.height = bandH() + 'px';
+      dimBot.style.top = y + bandH() + 'px';
+    };
+    return {
+      el,
+      on: () => !!S.ruler && mode === 'livro',
+      update() { el.hidden = !this.on(); if (this.on()) place(y ?? 0); },
+      reset() { if (this.on()) place(0); },
+      moveTo(clientY) { place(clientY - viewport.getBoundingClientRect().top - bandH() / 2); },
+      contains(clientY) { const r = band.getBoundingClientRect(); return clientY >= r.top && clientY <= r.bottom; },
+      toSpan(sp) { const r = sp.getClientRects()[0]; if (r && this.on()) place(r.top - viewport.getBoundingClientRect().top - 6); },
+      follow() {},
+    };
+  })();
+  const app = h('div', { class: 'reader' }, top, viewport, ruler.el, pdfView, status, bottom, audio.el, warm, dim);
   root.replaceChildren(app);
 
   // ---------- modelo (modo livro) ----------
@@ -77,6 +116,8 @@ export async function openReader(root, id) {
   }
   if (disposed) return () => {};
   const blocks = model.blocks;
+  let lastH = -1;
+  const chapterIdx = blocks.map((x, i) => (x.t === 'h' ? (lastH = i) : lastH));
   const cum = [0];
   for (const b of blocks) cum.push(cum[cum.length - 1] + b.text.length + 1);
   const total = cum[cum.length - 1] || 1;
@@ -95,9 +136,14 @@ export async function openReader(root, id) {
     if (!sentCache.has(k)) sentCache.set(k, blocks[b].t === 'f' ? [] : blocks[b].t === 'p' ? splitSentences(textOf(b)) : [textOf(b)]);
     return sentCache.get(k);
   };
+  // Modo de leitura: páginas (colunas lado a lado) ou rolagem contínua
+  let scrollMode = S.flow === 'scroll';
+  // Na rolagem, o livro inteiro fica numa tela só (até um limite, para não pesar); nas páginas, em seções.
+  const secs = () => (scrollMode && blocks.length <= 4000 ? [0] : model.sections);
   const sectionOf = (b) => {
-    let lo = 0, hi = model.sections.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (model.sections[m] <= b) lo = m; else hi = m - 1; }
+    const list = secs();
+    let lo = 0, hi = list.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (list[m] <= b) lo = m; else hi = m - 1; }
     return lo;
   };
   pagesEl.lang = model.lang;
@@ -108,8 +154,8 @@ export async function openReader(root, id) {
 
   function renderSection(si) {
     sec = si;
-    secStart = model.sections[si];
-    const end = model.sections[si + 1] ?? blocks.length;
+    secStart = secs()[si];
+    const end = secs()[si + 1] ?? blocks.length;
     const frag = document.createDocumentFragment();
     blockEls = [];
     for (let b = secStart; b < end; b++) {
@@ -119,10 +165,13 @@ export async function openReader(root, id) {
       frag.append(el);
       blockEls.push(el);
     }
+    if (scrollMode && end < blocks.length) {
+      frag.append(h('button', { class: 'btn next-part', onClick: () => { renderSection(sec + 1); showBlock(secs()[sec]); } }, 'Continuar na próxima parte ›'));
+    }
     pagesEl.lang = curLang();
     pagesEl.replaceChildren(frag);
     measure();
-    if (trOn && engine) scheduleTranslation();
+    if (trOn) scheduleTranslation(); // o tradutor só carrega se faltar algum parágrafo
   }
 
   function fillBlock(el, b) {
@@ -137,11 +186,15 @@ export async function openReader(root, id) {
     }
     sentences(b).forEach((s, i) => {
       const sp = document.createElement('span');
-      sp.className = hl[hlKey(b, i)] ? 's hl' : 's';
+      paintHl(sp, hl[hlKey(b, i)]);
       sp.dataset.s = i;
       sp.textContent = s;
       el.append(sp, ' ');
     });
+  }
+
+  function paintHl(sp, entry) {
+    sp.className = entry ? `s hl c-${entry.color || 'amarelo'}` : 's';
   }
 
   // ---------- figuras: recorte da página do PDF ----------
@@ -197,6 +250,15 @@ export async function openReader(root, id) {
     const w = Math.floor(viewport.clientWidth - pl - pr);
     const hgt = Math.floor(viewport.clientHeight - pt - pb);
     const gap = pl + pr;
+    app.classList.toggle('scroll', scrollMode);
+    if (scrollMode) {
+      Object.assign(pagesEl.style, { width: '', height: '', columnWidth: '', columnGap: '', transform: '', transition: '' });
+      pagesEl.style.setProperty('--ph', hgt + 'px');
+      app.classList.remove('spread');
+      app.classList.toggle('justify', !!S.justify && Math.min(w, 680) / S.fontSize >= 17);
+      page = 0; pageCount = 1; stride = 1;
+      return;
+    }
     const spread = w >= 820; // tablet ou celular deitado: duas páginas, como um livro aberto
     const colW = spread ? Math.floor((w - gap) / 2) : w;
     Object.assign(pagesEl.style, { width: w + 'px', height: hgt + 'px', columnWidth: colW + 'px', columnGap: gap + 'px' });
@@ -210,10 +272,36 @@ export async function openReader(root, id) {
 
   function goTo(p, animate) {
     page = Math.max(0, Math.min(pageCount - 1, p));
-    pagesEl.style.transition = animate && S.animate && S.theme !== 'eink' ? 'transform .28s ease' : 'none';
+    const style = animate && S.theme !== 'eink' ? S.transition : 'none';
+    pagesEl.style.transition = style === 'slide' ? 'transform .28s ease' : 'none';
     pagesEl.style.transform = `translateX(${-page * stride}px)`;
+    if (style === 'fade') pagesEl.animate([{ opacity: 0.1 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
+    ruler.reset();
     updateStatus();
     savePosSoon();
+  }
+
+  // ---------- posição na rolagem contínua ----------
+  const contentTop = () => viewport.getBoundingClientRect().top + parseFloat(getComputedStyle(viewport).paddingTop);
+  function scrollToEl(el, animate, offset = 0) {
+    const y = viewport.scrollTop + el.getBoundingClientRect().top - contentTop() - offset;
+    viewport.scrollTo({ top: Math.max(0, y), behavior: animate && S.transition !== 'none' ? 'smooth' : 'auto' });
+  }
+  function scrollTopBlock() {
+    const t = contentTop();
+    let lo = 0, hi = blockEls.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (blockEls[m].getBoundingClientRect().bottom > t + 1) hi = m; else lo = m + 1; }
+    return secStart + lo;
+  }
+  function scrollFirstSentence(startsBelow) {
+    const t = contentTop();
+    for (let i = Math.max(0, scrollTopBlock() - secStart); i < blockEls.length; i++) {
+      for (const sp of blockEls[i].querySelectorAll('.s')) {
+        const r = sp.getBoundingClientRect();
+        if (startsBelow ? r.top >= t - 2 : r.bottom > t + 1) return { b: secStart + i, s: +sp.dataset.s };
+      }
+    }
+    return { b: scrollTopBlock(), s: 0 };
   }
 
   const colOf = (el) => {
@@ -232,6 +320,7 @@ export async function openReader(root, id) {
   // Primeiro bloco visível na página: o primeiro que termina nesta página ou depois.
   function topBlock() {
     if (!blockEls.length) return 0;
+    if (scrollMode) return scrollTopBlock();
     let lo = 0, hi = blockEls.length - 1;
     while (lo < hi) { const m = (lo + hi) >> 1; if (endColOf(blockEls[m]) >= page) hi = m; else lo = m + 1; }
     return secStart + lo;
@@ -239,6 +328,7 @@ export async function openReader(root, id) {
 
   // Âncora estável: a primeira frase que COMEÇA nesta página (usada para salvar e reposicionar).
   function anchor() {
+    if (scrollMode) return scrollFirstSentence(true);
     for (let i = Math.max(0, topBlock() - secStart); i < blockEls.length; i++) {
       for (const sp of blockEls[i].querySelectorAll('.s')) {
         const c = colOf(sp);
@@ -250,6 +340,7 @@ export async function openReader(root, id) {
   }
 
   function firstSentenceOnPage() {
+    if (scrollMode) return scrollFirstSentence(false);
     const b = topBlock();
     const spans = blockEls[b - secStart]?.querySelectorAll('.s') || [];
     for (const sp of spans) if (endColOf(sp) >= page) return { b, s: +sp.dataset.s };
@@ -263,28 +354,56 @@ export async function openReader(root, id) {
     if (si !== sec) renderSection(si);
     let el = blockEls[b - secStart];
     if (s != null) el = el.querySelector(`[data-s="${s}"]`) || el;
+    if (scrollMode) { scrollToEl(el, animate); updateStatus(); savePosSoon(); return; }
     goTo(colOf(el), animate);
   }
 
   function next() {
     narr.detach();
+    if (scrollMode) {
+      const line = S.fontSize * S.lineHeight;
+      viewport.scrollBy({ top: viewport.clientHeight - parseFloat(getComputedStyle(viewport).paddingTop) - parseFloat(getComputedStyle(viewport).paddingBottom) - line, behavior: S.transition === 'none' ? 'auto' : 'smooth' });
+      return;
+    }
     if (page < pageCount - 1) goTo(page + 1, true);
-    else if (sec < model.sections.length - 1) { renderSection(sec + 1); goTo(0, false); }
+    else if (sec < secs().length - 1) { renderSection(sec + 1); goTo(0, false); }
   }
   function prev() {
     narr.detach();
+    if (scrollMode) {
+      const line = S.fontSize * S.lineHeight;
+      viewport.scrollBy({ top: -(viewport.clientHeight - parseFloat(getComputedStyle(viewport).paddingTop) - parseFloat(getComputedStyle(viewport).paddingBottom) - line), behavior: S.transition === 'none' ? 'auto' : 'smooth' });
+      return;
+    }
     if (page > 0) goTo(page - 1, true);
     else if (sec > 0) { renderSection(sec - 1); goTo(pageCount - 1, false); }
   }
+  let scrollTick = null;
+  viewport.addEventListener('scroll', () => {
+    if (!scrollMode) return;
+    if (!scrollTick) scrollTick = requestAnimationFrame(() => { scrollTick = null; updateStatus(); savePosSoon(); ruler.follow(); });
+  }, { passive: true });
 
   function updateStatus() {
     if (mode === 'pdf') return;
     const b = topBlock();
     const pct = cum[b] / total;
     range.value = Math.round(pct * 1000);
-    const left = pageCount - 1 - page;
-    const rest = left === 0 ? 'fim do capítulo' : left === 1 ? '1 pág. até o fim do capítulo' : `${left} págs. até o fim do capítulo`;
+    let rest;
+    if (scrollMode) {
+      // rolagem não tem páginas: estima o tempo até o fim do capítulo (~1.100 caracteres por minuto)
+      let e = b + 1;
+      while (e < blocks.length && blocks[e].t !== 'h') e++;
+      const min = Math.round((cum[e] - cum[b]) / 1100);
+      rest = min < 1 ? 'menos de 1 min até o fim do capítulo' : `${min} min até o fim do capítulo`;
+    } else {
+      const left = pageCount - 1 - page;
+      rest = left === 0 ? 'fim do capítulo' : left === 1 ? '1 pág. até o fim do capítulo' : `${left} págs. até o fim do capítulo`;
+    }
     status.textContent = `${trOn ? 'Em português · ' : ''}${Math.round(pct * 100)}% · ${where(b)} · ${rest}`;
+    const ci = chapterIdx[b];
+    const name = ci >= 0 ? textOf(ci) : '';
+    if (chapterEl.textContent !== name) chapterEl.textContent = name;
   }
 
   let saveTimer = null;
@@ -322,20 +441,96 @@ export async function openReader(root, id) {
     app.style.setProperty('--fs', S.fontSize + 'px');
     app.style.setProperty('--lh', S.lineHeight);
     app.style.setProperty('--margin', S.margin + 'px');
-    app.classList.toggle('sans', S.font === 'sans');
+    app.dataset.font = S.font;
+    if (S.font === 'legivel') import('@fontsource/atkinson-hyperlegible/latin-400.css').then(() => import('@fontsource/atkinson-hyperlegible/latin-700.css'));
+    if (S.font === 'dislexia') import('@fontsource/opendyslexic/latin-400.css').then(() => import('@fontsource/opendyslexic/latin-700.css'));
+    app.style.setProperty('--ls', S.letterSpacing || 0);
+    ruler.update();
     warm.style.opacity = (effectiveWarm() / 100) * 0.32;
     dim.style.opacity = (S.dim / 100) * 0.6;
     if (relayout && sec >= 0 && mode === 'livro') {
       const a = anchor();
-      measure();
+      if (scrollMode !== (S.flow === 'scroll')) {
+        scrollMode = S.flow === 'scroll';
+        app.classList.toggle('scroll', scrollMode);
+        viewport.scrollTop = 0;
+        renderSection(sectionOf(a.b));
+      } else {
+        measure();
+      }
+      // fontes novas chegam depois: remede quando carregarem
+      document.fonts?.ready.then(() => { if (!disposed && mode === 'livro') { const a2 = anchor(); measure(); showBlock(a2.b, a2.s); } });
       showBlock(a.b, a.s);
+      ruler.reset();
     }
   }
 
   // ---------- toques e gestos ----------
-  let down = null, pressTimer = null, longPressed = false;
+  let down = null, pressTimer = null, longPressed = false, notePop = null, swallowTap = false;
+
+  // ---------- notas de rodapé e referências em pop-up ----------
+  function caretAt(x, y) {
+    if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); return r && { node: r.startContainer, off: r.startOffset }; }
+    if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); return p && { node: p.offsetNode, off: p.offset }; }
+    return null;
+  }
+  function noteAt(x, y) {
+    const pos = caretAt(x, y);
+    if (!pos || pos.node?.nodeType !== 3) return null;
+    const blk = pos.node.parentElement?.closest('.blk');
+    if (!blk || blk.classList.contains('n')) return null;
+    const b = +blk.dataset.b, t = pos.node.textContent;
+    const isSup = (c) => !!c && SUPS.includes(c);
+    let i = pos.off;
+    if (!isSup(t[i])) i = isSup(t[i - 1]) ? i - 1 : isSup(t[i + 1]) ? i + 1 : -1;
+    if (i >= 0) {
+      let a = i, z = i;
+      while (a > 0 && isSup(t[a - 1])) a--;
+      while (z < t.length && isSup(t[z])) z++;
+      const k = findNote(b, supToNum(t.slice(a, z)), 'sup');
+      return k == null ? null : { k, label: `Nota ${supToNum(t.slice(a, z))}` };
+    }
+    // referência entre colchetes: [12] ou [3, 4]
+    const from = Math.max(0, pos.off - 8);
+    for (const m of t.slice(from, pos.off + 8).matchAll(/\[(\d{1,3})(?:[,;–-]\s*\d{1,3})*\]/g)) {
+      if (from + m.index <= pos.off + 1 && pos.off <= from + m.index + m[0].length) {
+        const k = findNote(b, m[1], 'ref');
+        return k == null ? null : { k, label: `Referência [${m[1]}]` };
+      }
+    }
+    return null;
+  }
+  function findNote(b, num, kind) {
+    if (kind === 'ref') {
+      const re = new RegExp('^\\s*\\[' + num + '\\]');
+      const k = blocks.findIndex((x, i) => i !== b && re.test(x.text));
+      return k < 0 ? null : k;
+    }
+    const pg = blocks[b].page;
+    const sup = num.replace(/\d/g, (d) => SUPS[(+d + 9) % 10]);
+    const re = new RegExp('^\\s*(' + num + '|' + sup + ')(?=[\\s.):\\]]|$)');
+    const isNote = (k) => blocks[k].t === 'n' && re.test(blocks[k].text);
+    // 1) na mesma página (rodapé)  2) até o fim do capítulo  3) notas no fim do livro
+    for (let k = Math.max(0, b - 40); k < Math.min(blocks.length, b + 250); k++) if (Math.abs(blocks[k].page - pg) <= 1 && isNote(k)) return k;
+    for (let k = b + 1; k < blocks.length && blocks[k].t !== 'h'; k++) if (isNote(k)) return k;
+    for (let k = blocks.length - 1; k > b; k--) if (isNote(k) && blocks.slice(k + 1).every((x) => x.t !== 'h' || x.page === blocks[k].page)) return k;
+    // EPUB: notas costumam vir sem número; usa a n-ésima nota do capítulo
+    const notes = [];
+    blocks.forEach((x, k) => { if (x.t === 'n' && x.page === pg) notes.push(k); });
+    return notes.length ? notes[Math.min(notes.length - 1, Math.max(0, +num - 1))] : null;
+  }
+  function showNotePop({ k, label }, y) {
+    notePop?.remove();
+    const above = y > window.innerHeight * 0.55;
+    notePop = h('div', { class: 'note-pop', role: 'dialog', 'aria-label': label, style: above ? { bottom: window.innerHeight - y + 16 + 'px' } : { top: y + 16 + 'px' } },
+      h('div', { class: 'note-pop-label' }, label),
+      // o número já está no título do pop-up: tira do começo do texto ("1 A nota…", "[12] SILVA…")
+      h('div', { class: 'note-pop-text' }, textOf(k).replace(/^\s*(\[\d{1,3}\]|[\d¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3}[.)]?)\s+/, '')));
+    app.append(notePop);
+  }
   viewport.addEventListener('contextmenu', (e) => e.preventDefault());
   viewport.addEventListener('pointerdown', (e) => {
+    if (notePop) { notePop.remove(); notePop = null; down = null; swallowTap = true; return; }
     down = { x: e.clientX, y: e.clientY };
     longPressed = false;
     const sp = e.target.closest?.('.s');
@@ -357,6 +552,7 @@ export async function openReader(root, id) {
   });
   viewport.addEventListener('pointerup', (e) => {
     clearTimeout(pressTimer);
+    if (swallowTap) { swallowTap = false; return; }
     if (!down || longPressed) { down = null; return; }
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     down = null;
@@ -365,14 +561,17 @@ export async function openReader(root, id) {
     const r = viewport.getBoundingClientRect();
     const rel = (e.clientX - r.left) / r.width;
     const fig = e.target.closest?.('.blk.f');
+    const note = noteAt(e.clientX, e.clientY);
+    if (note) { showNotePop(note, e.clientY); return; }
     if (rel < 0.3) prev();
     else if (rel > 0.7) next();
     else if (fig) openFigure(+fig.dataset.b);
+    else if (ruler.on() && !ruler.contains(e.clientY)) ruler.moveTo(e.clientY);
     else app.classList.toggle('immersive');
   });
   let wheelAt = 0;
   viewport.addEventListener('wheel', (e) => {
-    if (Date.now() - wheelAt < 350 || Math.abs(e.deltaY) < 10) return;
+    if (scrollMode || Date.now() - wheelAt < 350 || Math.abs(e.deltaY) < 10) return;
     wheelAt = Date.now();
     e.deltaY > 0 ? next() : prev();
   }, { passive: true });
@@ -458,10 +657,19 @@ export async function openReader(root, id) {
       h('blockquote', { class: 'quote' }, text),
       word.length > 1 ? h('button', { class: 'menu-item', onClick: () => { close(); openDictionary(word, wordLang); } },
         h('span', { html: icon.dict }), `Significado de “${word}”`) : null,
-      h('button', { class: 'menu-item', onClick: async () => {
-        if (hl[key]) { delete hl[key]; sp.classList.remove('hl'); } else { hl[key] = { b, s, text, at: Date.now(), tr: translated }; sp.classList.add('hl'); }
-        await setHighlights(id, hl); close();
-      } }, hl[key] ? 'Remover destaque' : 'Destacar'),
+      h('div', { class: 'color-row', role: 'group', 'aria-label': 'Destacar com cor' },
+        h('span', { class: 'color-label' }, hl[key] ? 'Cor do destaque' : 'Destacar'),
+        COLORS.map(([c, label]) => h('button', {
+          class: `color-dot c-${c}` + ((hl[key]?.color || (hl[key] ? 'amarelo' : '')) === c ? ' on' : ''),
+          'aria-label': `Destacar em ${label.toLowerCase()}`,
+          onClick: async () => {
+            hl[key] = { ...(hl[key] || { b, s, text, at: Date.now(), tr: translated }), color: c };
+            paintHl(sp, hl[key]);
+            navigator.vibrate?.(8);
+            await setHighlights(id, hl); close();
+          },
+        }))),
+      hl[key] ? h('button', { class: 'menu-item', onClick: async () => { delete hl[key]; paintHl(sp, null); await setHighlights(id, hl); close(); } }, 'Remover destaque') : null,
       h('button', { class: 'menu-item', onClick: () => { close(); editNote({ b, s, key, text, translated, sp }); } },
         hl[key]?.note ? 'Editar nota' : 'Adicionar nota'),
       h('button', { class: 'menu-item', onClick: () => { close(); narr.play(b, s); } }, 'Ouvir daqui'),
@@ -483,7 +691,8 @@ export async function openReader(root, id) {
         h('button', { class: 'btn', onClick: () => close() }, 'Cancelar'),
         h('button', { class: 'btn primary', onClick: async () => {
           hl[key] = { ...(hl[key] || { b, s, text, at: Date.now(), tr: translated }), note: ta.value.trim() };
-          (sp.isConnected ? sp : pagesEl.querySelector(`.blk[data-b="${b}"] .s[data-s="${s}"]`))?.classList.add('hl');
+          const cur = sp.isConnected ? sp : pagesEl.querySelector(`.blk[data-b="${b}"] .s[data-s="${s}"]`);
+          if (cur) paintHl(cur, hl[key]);
           await setHighlights(id, hl);
           close();
           toast('Nota salva');
@@ -533,8 +742,10 @@ export async function openReader(root, id) {
     setTimeout(() => input.focus(), 80);
   }
 
-  function openHighlights() {
-    const items = Object.entries(hl).map(([k, v]) => ({ k, ...v })).sort((a, b) => a.b - b.b || a.s - b.s);
+  function openHighlights(filter = null) {
+    const all = Object.entries(hl).map(([k, v]) => ({ k, ...v, color: v.color || 'amarelo' })).sort((a, b) => a.b - b.b || a.s - b.s);
+    const items = filter ? all.filter((i) => i.color === filter) : all;
+    const used = COLORS.filter(([c]) => all.some((i) => i.color === c));
     const toMd = () => bookMarkdown(meta, hl, blocks);
     const close = sheet('Destaques', items.length
       ? h('div', { class: 'menu' },
@@ -543,8 +754,11 @@ export async function openReader(root, id) {
             h('button', { class: 'btn', onClick: () => { download(toMd(), meta.title); toast('Arquivo salvo em Downloads'); } }, 'Baixar .md'),
             h('button', { class: 'btn', onClick: async () => { await navigator.clipboard?.writeText(toMd()).catch(() => {}); toast('Destaques copiados'); } }, 'Copiar')),
           h('p', { class: 'muted' }, 'O arquivo .md abre no Notion, Obsidian, Google Docs e e-mail.'),
+          used.length > 1 ? h('div', { class: 'chips' },
+            h('button', { class: 'chip' + (filter ? '' : ' on'), onClick: () => { close(); openHighlights(null); } }, 'Todas'),
+            used.map(([c, label]) => h('button', { class: `chip c-${c}` + (filter === c ? ' on' : ''), onClick: () => { close(); openHighlights(c); } }, h('span', { class: `dot c-${c}` }), label))) : null,
           items.map((i) => h('button', { class: 'hl-item', onClick: () => { close(); setMode('livro'); showBlock(i.b, !!i.tr === showsTr(i.b) ? i.s : null); } },
-            h('span', { class: 'hl-text' }, i.text),
+            h('span', { class: 'hl-text' }, h('span', { class: `dot c-${i.color}` }), i.text),
             i.note ? h('span', { class: 'hl-note' }, i.note) : null,
             h('span', { class: 'muted' }, where(i.b)))))
       : h('p', { class: 'muted pad' }, 'Ainda não há destaques. Toque e segure uma frase para destacar.'));
@@ -584,20 +798,70 @@ export async function openReader(root, id) {
       h('div', { class: 'themes' }, THEMES.map(([v, label]) =>
         h('button', { class: 'theme-btn t-' + v + (S.theme === v ? ' on' : ''), 'aria-pressed': S.theme === v ? 'true' : 'false', onClick: () => set('theme', v, true) },
           h('span', { class: 'aa-big' }, 'Aa'), label))),
+      h('h3', { class: 'set-h' }, 'Texto'),
       h('div', { class: 'row' }, h('span', {}, 'Tamanho da letra'),
         h('span', { class: 'stepper' },
           h('button', { 'aria-label': 'Diminuir letra', onClick: () => set('fontSize', Math.max(13, S.fontSize - 1), true) }, 'A−'),
           h('b', {}, String(S.fontSize)),
           h('button', { 'aria-label': 'Aumentar letra', onClick: () => set('fontSize', Math.min(34, S.fontSize + 1), true) }, 'A+'))),
-      h('div', { class: 'row' }, h('span', {}, 'Fonte'), seg('font', [['serif', 'Serifada'], ['sans', 'Sem serifa']])),
+      h('div', { class: 'col' }, h('span', {}, 'Fonte'), h('div', { class: 'font-grid' }, [['serif', 'Serifada', 'f-serif'], ['sans', 'Sem serifa', 'f-sans'], ['legivel', 'Legível', 'f-legivel'], ['dislexia', 'Dislexia', 'f-dislexia']].map(([v, label, cls]) =>
+        h('button', { class: `font-btn ${cls}` + (S.font === v ? ' on' : ''), 'aria-pressed': S.font === v ? 'true' : 'false', onClick: () => set('font', v, true) }, label)))),
+      h('div', { class: 'row' }, h('span', {}, 'Espaço entre letras'), seg('letterSpacing', [[0, 'Normal'], [1, 'Mais'], [2, 'Amplo']])),
       h('div', { class: 'row' }, h('span', {}, 'Espaço entre linhas'), seg('lineHeight', [[1.4, 'Justo'], [1.6, 'Médio'], [1.85, 'Amplo']])),
       h('div', { class: 'row' }, h('span', {}, 'Margens'), seg('margin', [[16, 'P'], [24, 'M'], [36, 'G']])),
+      toggle('justify', 'Texto justificado'),
+      h('h3', { class: 'set-h' }, 'Leitura'),
+      h('div', { class: 'row' }, h('span', {}, 'Modo'), seg('flow', [['page', 'Páginas'], ['scroll', 'Rolagem']])),
+      S.flow === 'scroll' ? null : h('div', { class: 'row' }, h('span', {}, 'Virar página'), seg('transition', [['slide', 'Deslizar'], ['fade', 'Esmaecer'], ['none', 'Nenhum']])),
+      toggle('ruler', 'Régua de foco', 'Esmaece o resto da página; toque numa linha para mover a régua'),
+      h('h3', { class: 'set-h' }, 'Luz'),
       slider('warm', 'Luz quente', 0, 100),
       slider('dim', 'Escurecer além do mínimo', 0, 100),
       toggle('autoWarm', 'Luz automática', 'Mais quente à noite'),
-      toggle('justify', 'Texto justificado'),
-      toggle('animate', 'Animação ao virar página'),
       h('p', { class: 'muted' }, 'Dica: toque nas laterais ou deslize para virar a página. Toque e segure uma frase para destacar.')));
+  }
+
+  // ---------- "onde parei" ----------
+  function openRecap(pos, lastOpened) {
+    const ci = chapterIdx[pos.b];
+    // últimas frases antes do ponto onde a pessoa parou
+    const parts = [];
+    let len = 0, b = pos.b, sIdx = (pos.s ?? 0) - 1;
+    while (b >= 0 && len < 320 && pos.b - b < 12) {
+      const ss = sentences(b);
+      if (sIdx < 0) sIdx = ss.length - 1;
+      for (; sIdx >= 0 && len < 320; sIdx--) { parts.unshift(ss[sIdx]); len += ss[sIdx].length; }
+      b--; sIdx = -1;
+    }
+    const recent = Object.values(hl).filter((x) => (x.at || 0) > lastOpened - 6 * 36e5).slice(-3);
+    const close = sheet('Onde você parou', h('div', { class: 'settings recap' },
+      h('p', { class: 'muted' }, `Última leitura ${ago(lastOpened)} · ${Math.round((meta.progress || 0) * 100)}% do livro`),
+      ci >= 0 ? h('h3', { class: 'recap-ch' }, textOf(ci)) : null,
+      parts.length ? h('blockquote', { class: 'quote' }, '… ' + parts.join(' ')) : null,
+      recent.length ? h('div', { class: 'col' }, h('span', { class: 'muted' }, 'Seus destaques da última vez'),
+        recent.map((x) => h('p', { class: 'recap-hl' }, h('span', { class: `dot c-${x.color || 'amarelo'}` }), x.text))) : null,
+      h('button', { class: 'btn primary', onClick: () => close() }, 'Continuar a ler')));
+  }
+
+  // ---------- dicas de primeiro uso ----------
+  function showTips() {
+    const done = () => { el.remove(); S.tipsSeen = true; saveSettings(S); };
+    const el = h('div', { class: 'coach', role: 'dialog', 'aria-label': 'Como usar' },
+      h('div', { class: 'coach-zones' },
+        h('div', {}, h('span', { class: 'coach-ic', html: icon.back }), h('span', {}, 'Toque aqui para voltar')),
+        h('div', {}, h('span', { class: 'coach-ic', html: icon.list }), h('span', {}, 'Toque no meio para mostrar ou esconder as barras')),
+        h('div', {}, h('span', { class: 'coach-ic flip', html: icon.back }), h('span', {}, 'Toque aqui para avançar'))),
+      h('div', { class: 'coach-card' },
+        h('p', {}, 'Toque e segure uma frase para destacar, ver o significado de uma palavra ou ouvir a partir dali.'),
+        h('button', { class: 'btn primary', onClick: done }, 'Entendi')));
+    app.append(el);
+  }
+
+  function buildTicks() {
+    const hs = [];
+    blocks.forEach((x, i) => { if (x.t === 'h' && i > 0) hs.push(cum[i] / total); });
+    if (hs.length < 2 || hs.length > 80) return;
+    ticks.replaceChildren(...hs.map((p) => h('i', { style: { left: (p * 100).toFixed(2) + '%' } })));
   }
 
   // ---------- modo PDF original ----------
@@ -726,8 +990,14 @@ export async function openReader(root, id) {
       if (!sp) return;
       sp.classList.add('speaking');
       N.speaking = sp;
-      const c = colOf(sp);
-      if (c !== page && !N.detached) goTo(c, true);
+      if (scrollMode) {
+        const r = sp.getBoundingClientRect(), vr = viewport.getBoundingClientRect();
+        if (!N.detached && (r.top < contentTop() || r.bottom > vr.bottom - parseFloat(getComputedStyle(viewport).paddingBottom))) scrollToEl(sp, true, viewport.clientHeight * 0.2);
+      } else {
+        const c = colOf(sp);
+        if (c !== page && !N.detached) goTo(c, true);
+      }
+      if (!N.detached) ruler.toSpan(sp);
     }
     function speak() {
       if (!N.playing || disposed) return;
@@ -944,8 +1214,8 @@ export async function openReader(root, id) {
   async function runTranslation() {
     const gen = ++trGen;
     const b0 = topBlock();
-    const sEnd = model.sections[sec + 1] ?? blocks.length;
-    const nextEnd = model.sections[sec + 2] ?? blocks.length;
+    const sEnd = scrollMode ? Math.min(blocks.length, b0 + 60) : secs()[sec + 1] ?? blocks.length;
+    const nextEnd = scrollMode ? Math.min(blocks.length, b0 + 200) : secs()[sec + 2] ?? blocks.length;
     try {
       await ensureTranslated(b0, sEnd, gen);
       await ensureTranslated(secStart, b0, gen);
@@ -1092,9 +1362,15 @@ export async function openReader(root, id) {
       updateTrBtn();
     }
     const pb = Math.min(pos?.b || 0, Math.max(0, blocks.length - 1));
+    const lastOpened = meta.openedAt || 0;
     renderSection(sectionOf(pb));
     // a frase só vale se o livro reabriu no mesmo idioma em que foi salvo
     showBlock(pb, pos && !!pos.tr === showsTr(pb) ? pos.s : null);
+    buildTicks();
+    ruler.reset();
+    if (opts.listen) narr.startHere();
+    else if (pos && (meta.progress || 0) > 0.005 && lastOpened && Date.now() - lastOpened > 8 * 36e5) openRecap(pos, lastOpened);
+    else if (!S.tipsSeen) showTips();
   }
 
   return () => {
