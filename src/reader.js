@@ -5,7 +5,7 @@ import {
 } from './store.js';
 import { lookup, searchUrl } from './dictionary.js';
 import { bookMarkdown, download, share } from './export.js';
-import { createEngine, builtInStatus, batches } from './translate.js';
+import { createEngine, batches, mozillaReady, builtInStatus } from './translate.js';
 import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelFromOcr } from './extract.js';
 
 const THEMES = [
@@ -76,7 +76,7 @@ export async function openReader(root, id) {
   // ---------- tradução ----------
   const foreign = model.lang === 'en';
   let tr = foreign ? await getTranslation(id) : {};
-  let trOn = false, engine = null, trGen = 0, trSaveTimer = null, chromeFailed = false;
+  let trOn = false, engine = null, trGen = 0, trSaveTimer = null, engineError = null;
   const showsTr = (b) => trOn && tr[b] != null;
   const textOf = (b) => (showsTr(b) ? tr[b] : blocks[b].text);
   const curLang = () => (trOn ? 'pt-BR' : model.lang);
@@ -407,6 +407,7 @@ export async function openReader(root, id) {
     const body = h('div', { class: 'menu dict' }, h('p', { class: 'muted' }, 'Buscando…'));
     sheet(`“${word}”`, body);
     const extra = [];
+    if (lang === 'en' && !engine && (await mozillaReady())) await ensureEngine();
     if (lang === 'en' && engine) {
       engine.translate([word]).then(([t]) => { if (t && body.isConnected) body.prepend(h('p', { class: 'note-box' }, `Em português: ${t}`)); }).catch(() => {});
     }
@@ -868,14 +869,15 @@ export async function openReader(root, id) {
   async function ensureEngine() {
     if (engine) return engine;
     try {
+      engineError = null;
       engine = await createEngine({
         source: model.lang,
-        googleKey: S.googleKey,
-        onDownload: (p) => { status.textContent = `Baixando o tradutor do Chrome… ${Math.round(p * 100)}%`; },
+        onStatus: (m) => { status.textContent = m; },
+        onDownload: (p) => { status.textContent = `Baixando o tradutor (só na primeira vez)… ${Math.round(p * 100)}%`; },
       });
     } catch (err) {
       console.error(err);
-      chromeFailed = true;
+      engineError = err;
       engine = null;
     }
     return engine;
@@ -929,7 +931,7 @@ export async function openReader(root, id) {
     } catch (err) {
       if (gen !== trGen) return;
       console.error(err);
-      const why = err.status === 400 || err.status === 403 ? 'confira a chave do Google em Opções › Tradução' : err.message;
+      const why = err.message;
       toast('A tradução parou: ' + why, 6000);
     }
   }
@@ -961,30 +963,15 @@ export async function openReader(root, id) {
   trBtn.addEventListener('click', () => setTranslated(!trOn));
 
   async function openTranslateSheet() {
-    const st = chromeFailed ? 'unavailable' : await builtInStatus(model.lang);
-    const chromeOk = st !== 'unavailable';
-    const keyInput = h('input', { type: 'password', class: 'text-input', id: 'gkey', autocomplete: 'off', placeholder: 'Cole aqui a chave (AIza…)', value: S.googleKey || '' });
+    const ready = await mozillaReady();
     const close = sheet('Tradução para português', h('div', { class: 'settings' },
-      h('p', { class: 'note-box' }, chromeOk
-        ? 'O tradutor do Chrome está disponível neste aparelho: é grátis, não precisa de chave e funciona sem mandar o livro para fora.'
-        : chromeFailed
-          ? 'O tradutor grátis do Chrome existe neste navegador, mas não respondeu agora (pode faltar espaço ou internet para baixar o idioma). Tente de novo mais tarde.'
-          : 'O tradutor grátis do Chrome (que roda no próprio aparelho, sem chave) ainda não chegou a este navegador. No Android, ele vem com o Chrome 161. Quando chegar, o app passa a usá-lo sozinho.'),
-      chromeOk ? null : h('div', { class: 'settings' },
-        h('p', { class: 'muted' }, 'Enquanto isso, você pode usar uma chave do Google Cloud Translation. Os primeiros 500 mil caracteres de cada mês são gratuitos (mais ou menos um livro). A chave fica só neste aparelho.'),
-        h('label', { class: 'slider', for: 'gkey' }, h('span', {}, 'Chave do Google'), keyInput),
-        h('a', { href: 'https://cloud.google.com/translate/docs/setup', target: '_blank', rel: 'noopener' }, 'Como conseguir a chave (site do Google)'),
-        h('div', { class: 'row' },
-          h('button', { class: 'btn', onClick: () => { S.googleKey = ''; saveSettings(S); engine = null; keyInput.value = ''; toast('Chave removida'); } }, 'Remover chave'),
-          h('button', { class: 'btn primary', onClick: () => {
-            S.googleKey = keyInput.value.trim();
-            saveSettings(S);
-            engine = null;
-            close();
-            if (S.googleKey) setTranslated(true);
-          } }, 'Salvar e traduzir'))),
-      chromeOk ? h('button', { class: 'btn primary', onClick: () => { close(); setTranslated(!trOn); } }, trOn ? 'Mostrar o original' : 'Traduzir este livro') : null,
-      h('p', { class: 'muted' }, 'A tradução de cada parágrafo é guardada no aparelho, então só é feita uma vez.')));
+      h('p', { class: 'note-box' }, 'O app usa o tradutor da Mozilla (o mesmo do Firefox), que roda no próprio celular: é grátis, não precisa de conta nem de chave, e o livro não sai do aparelho.'),
+      h('p', { class: 'muted' }, ready
+        ? 'O tradutor já está guardado neste aparelho e funciona sem internet.'
+        : 'Na primeira vez ele baixa cerca de 15 MB (melhor no Wi-Fi). Depois funciona sem internet.'),
+      engineError ? h('p', { class: 'note-box' }, `Da última vez o tradutor não iniciou: ${engineError.message}. Verifique a internet e tente de novo.`) : null,
+      h('button', { class: 'btn primary', onClick: () => { close(); setTranslated(!trOn); } }, trOn ? 'Mostrar o original em inglês' : 'Traduzir este livro'),
+      h('p', { class: 'muted' }, 'A tradução de cada parágrafo fica guardada, então só é feita uma vez. Toque e segure uma frase para ver o original.')));
   }
   updateTrBtn();
 
@@ -1078,7 +1065,7 @@ export async function openReader(root, id) {
   } else {
     const pos = await getPos(id);
     // retoma em português se o livro estava traduzido e o tradutor pode iniciar sem toque
-    if (foreign && meta.translated && (S.googleKey || (await builtInStatus(model.lang)) === 'available') && (await ensureEngine())) {
+    if (foreign && meta.translated && ((await mozillaReady()) || (await builtInStatus(model.lang)) === 'available') && (await ensureEngine())) {
       trOn = true;
       updateTrBtn();
     }

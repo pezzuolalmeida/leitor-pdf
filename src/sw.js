@@ -40,5 +40,18 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(fetch(e.request).catch(() => caches.match(new URL('./', self.registration.scope).href, { ignoreVary: true })));
     return;
   }
+  // Motores do tradutor e do OCR: guardados no primeiro uso, para funcionarem sem internet.
+  // (Os modelos de tradução já são guardados pelo próprio app, então ficam de fora daqui.)
+  const engine = /\/(mt|ocr)\//.test(url.pathname) && !/\/mt\/[a-z]{4}\//.test(url.pathname);
+  if (engine) {
+    e.respondWith(caches.open('engines-v1').then(async (c) => {
+      const hit = await c.match(e.request, { ignoreVary: true, ignoreSearch: true });
+      if (hit) return hit;
+      const res = await fetch(e.request);
+      if (res.ok) c.put(e.request, res.clone());
+      return res;
+    }));
+    return;
+  }
   e.respondWith(caches.match(e.request, { ignoreVary: true }).then((hit) => hit || fetch(e.request)));
 });

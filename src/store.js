@@ -49,13 +49,17 @@ const DEFAULTS = {
   voices: {},
   skipNotes: true,
   keepAwake: true,
-  googleKey: '',
   voiceHelpSeen: false,
 };
 
 export function loadSettings() {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('leitor.settings') || '{}') };
+    const saved = JSON.parse(localStorage.getItem('leitor.settings') || '{}');
+    if ('googleKey' in saved) { // a opção paga foi removida: apaga a chave guardada no aparelho
+      delete saved.googleKey;
+      localStorage.setItem('leitor.settings', JSON.stringify(saved));
+    }
+    return { ...DEFAULTS, ...saved };
   } catch {
     return { ...DEFAULTS };
   }

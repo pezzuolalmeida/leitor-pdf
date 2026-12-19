@@ -19,7 +19,7 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 - **Tela escura enquanto ouve**: a tela fica preta (gasta pouca bateria) e a voz não para; e um guia para liberar o app na bateria do Android.
 - **Ouvir e folhear ao mesmo tempo**: se você virar a página durante a narração, a voz continua e um botão leva de volta a ela.
 - **Sumário**, pelo índice do PDF ou pelos títulos encontrados.
-- **Tradução para português** de livros em inglês, com narração em português. Usa o tradutor embutido do Chrome quando existe (grátis, no aparelho; no Android chega com o Chrome 161). Também aceita uma chave do Google Cloud Translation, guardada só no aparelho. A tradução fica salva e é feita uma vez só.
+- **Tradução para português** de livros em inglês, com narração em português: tradutor offline da Mozilla (o mesmo do Firefox), que roda no aparelho, sem custo e sem chave. Baixa ~15 MB na primeira vez e depois funciona sem internet. Cada parágrafo é traduzido uma vez só.
 - **Receber PDFs pelo botão Compartilhar** (WhatsApp, Drive, etc.) e funcionar offline, depois de instalado.
 
 ## Como rodar
@@ -35,3 +35,15 @@ O deploy no GitHub Pages é automático a cada push na `main` (veja `.github/wor
 ## Privacidade
 
 Os PDFs, destaques e o progresso ficam no armazenamento do navegador do próprio aparelho. Nada é enviado para servidores.
+
+## Custo zero
+
+Tudo roda no próprio aparelho, com tecnologia aberta: sem servidor, sem conta e sem serviço pago.
+
+## Créditos e licenças
+
+- [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0): leitura de PDF.
+- [Bergamot / Firefox Translations](https://github.com/mozilla/firefox-translations-models) (MPL-2.0): tradução offline inglês→português.
+- [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0): reconhecimento de texto (OCR).
+- [Wiktionary](https://www.wiktionary.org/) (CC BY-SA): definições do dicionário.
+- Fontes [Literata](https://github.com/googlefonts/literata) e [Inter](https://github.com/rsms/inter) (OFL-1.1).
