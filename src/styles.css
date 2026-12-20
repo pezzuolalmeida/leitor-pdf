@@ -377,3 +377,17 @@ mark { background: var(--hl); color: var(--hl-fg); border-radius: 2px; }
 .gl-list { display: grid; gap: 6px; }
 .gl-row { display: grid; grid-template-columns: 1fr auto 1fr auto; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: 12px; background: var(--chip); font-size: 15px; }
 .gl-add { display: grid; gap: 8px; }
+
+/* ===== Voz da narração ===== */
+.voice-sheet { gap: 10px; }
+.voice-opt { display: grid; gap: 4px; text-align: left; padding: 12px 14px; border-radius: 14px; border: 2px solid transparent; background: var(--chip); color: var(--fg); font: inherit; cursor: pointer; }
+.voice-opt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.voice-opt .voice-name { font-weight: 700; font-size: 15px; }
+.voice-opt .muted { font-size: 13px; }
+.voice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.voice-actions .btn { height: 38px; font-size: 13px; }
+.voice-actions .bar-track { flex: 1 1 100%; max-width: none; }
+.muted.small { font-size: 12px; }
+.row-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.bar-track.wide { max-width: none; height: 8px; border-radius: 4px; }
+select.text-input { appearance: auto; }

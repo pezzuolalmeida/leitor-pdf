@@ -3,3 +3,4 @@ dist
 *.log
 public/ocr
 public/mt
+public/tts

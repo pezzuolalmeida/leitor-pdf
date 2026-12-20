@@ -14,9 +14,21 @@ self.addEventListener('activate', (e) => {
   );
 });
 
+// Isolamento entre origens (COOP/COEP): libera várias threads para a voz natural.
+// O GitHub Pages não permite configurar cabeçalhos, então o service worker os acrescenta.
+function isolate(res) {
+  if (!res || res.status === 0 || (res.status >= 300 && res.status < 400) || res.type === 'opaque' || res.type === 'opaqueredirect') return res;
+  const headers = new Headers(res.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
+  const respondWith = e.respondWith.bind(e);
+  e.respondWith = (p) => respondWith(Promise.resolve(p).then(isolate));
 
   if (e.request.method === 'POST' && url.pathname.endsWith('/share')) {
     e.respondWith((async () => {
@@ -42,7 +54,8 @@ self.addEventListener('fetch', (e) => {
   }
   // Motores do tradutor e do OCR: guardados no primeiro uso, para funcionarem sem internet.
   // (Os modelos de tradução já são guardados pelo próprio app, então ficam de fora daqui.)
-  const engine = /\/(mt|ocr)\//.test(url.pathname) && !/\/mt\/[a-z]{4}\//.test(url.pathname);
+  // (As vozes, grandes, também ficam a cargo do app, num cache próprio.)
+  const engine = /\/(mt|ocr|tts)\//.test(url.pathname) && !/\/mt\/[a-z]{4}\//.test(url.pathname) && !/\/tts\/voices\//.test(url.pathname);
   if (engine) {
     e.respondWith(caches.open('engines-v1').then(async (c) => {
       const hit = await c.match(e.request, { ignoreVary: true, ignoreSearch: true });

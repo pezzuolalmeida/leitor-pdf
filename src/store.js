@@ -53,6 +53,8 @@ const DEFAULTS = {
   librarySort: 'recent',
   libraryShelf: 'todos',
   dailyGoal: 15, // minutos por dia (leitura + escuta); 0 = sem meta
+  voiceEngine: 'system', // 'system' (voz do aparelho) ou 'natural' (Piper, offline)
+  naturalVoice: 'cadu',
   yearGoal: 0, // livros por ano; 0 = sem meta
   rate: 1,
   voices: {},

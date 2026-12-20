@@ -1,4 +1,4 @@
-import { h, icon, toast, sheet, applyTheme } from './ui.js';
+import { h, icon, toast, sheet, applyTheme, closeAllSheets } from './ui.js';
 import {
   getBookMeta, getFile, getModel, setModel, getPos, setPos, getHighlights, setHighlights,
   saveBookMeta, loadSettings, saveSettings, getTranslation, setTranslation, getOcr, setOcr,
@@ -10,7 +10,10 @@ import { loadPdf, extractBook, splitSentences, speechText, MODEL_VERSION, modelF
 import { extractEpub, EpubArchive } from './epub.js';
 import { startTracking, markFinished } from './stats.js';
 import { checkTranslation, applyGlossary, usesTerm } from './trcheck.js';
+import { NATURAL_VOICES, isDownloaded, downloadVoice, removeVoice, voiceSizes, getEngine, currentEngine, disposeEngine } from './tts.js';
 
+// 0,1 s de silêncio: destrava o áudio dentro do toque
+const SILENCE = 'data:audio/wav;base64,UklGRmQGAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const THEMES = [
   ['papel', 'Papel'], ['sepia', 'Sépia'], ['noite', 'Noite'], ['eink', 'E-ink'], ['contraste', 'Contraste'],
 ];
@@ -886,7 +889,7 @@ export async function openReader(root, id, opts = {}) {
       : h('p', { class: 'muted pad' }, 'Ainda não há destaques. Toque e segure uma frase para destacar.'));
   }
 
-  function openToc() {
+  function tocEntries() {
     let entries = [];
     if (model.outline?.length) {
       entries = model.outline.map((o) => {
@@ -896,6 +899,10 @@ export async function openReader(root, id, opts = {}) {
     } else {
       blocks.forEach((x, i) => { if (x.t === 'h' && entries.length < 300) entries.push({ title: x.text, b: i, depth: 0, page: x.page }); });
     }
+    return entries;
+  }
+  function openToc() {
+    const entries = tocEntries();
     const close = sheet('Sumário', entries.length
       ? h('div', { class: 'menu' }, entries.map((e) => h('button', { class: 'toc-item', style: { paddingLeft: 12 + e.depth * 16 + 'px' },
           onClick: () => { close(); setMode('livro'); showBlock(e.b); } }, h('span', {}, e.title), h('span', { class: 'muted' }, String(e.page)))))
@@ -1024,6 +1031,8 @@ export async function openReader(root, id, opts = {}) {
       foreign && trOn ? item('Conferir tradução', icon.search, openTrReview) : null,
       foreign ? item('Glossário da tradução', icon.dict, openGlossary) : null,
       model.scanned ? item('Reconhecer texto (OCR)', icon.scan, openOcrSheet) : null,
+      item('Voz da narração', icon.voice, openVoiceSheet),
+      item('Audiolivro em MP3', icon.headphones, openAudiobook),
       item('Ouvir com a tela apagada', icon.help, openVoiceHelp)));
   }
 
@@ -1078,8 +1087,16 @@ export async function openReader(root, id, opts = {}) {
   // ---------- narração ----------
   const narr = buildNarrator();
 
+  // voz natural (Piper): pronta quando escolhida e baixada; só para texto em português
+  let natReady = false;
+  const refreshNatural = () => isDownloaded(S.naturalVoice).then((v) => { natReady = v; }).catch(() => { natReady = false; });
+  refreshNatural();
+
   function buildNarrator() {
-    const N = { playing: false, b: 0, s: 0, chunk: 0, token: 0, lock: null, sleepAt: 0, speaking: null, fails: 0, detached: false };
+    const N = { playing: false, b: 0, s: 0, chunk: 0, token: 0, lock: null, sleepAt: 0, speaking: null, fails: 0, detached: false, natBroken: false };
+    const player = new Audio();
+    player.preload = 'auto';
+    const useNat = () => S.voiceEngine === 'natural' && natReady && !N.natBroken && curLang().toLowerCase().startsWith('pt');
     const RATES = [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2];
     const voice = () => {
       const voices = speechSynthesis.getVoices();
@@ -1141,6 +1158,7 @@ export async function openReader(root, id, opts = {}) {
         const parts = chunks(speechText(sents[N.s]));
         if (N.chunk >= parts.length) { N.s++; N.chunk = 0; continue; }
         follow();
+        if (useNat()) { natSpeak(parts[N.chunk]); return; }
         const u = new SpeechSynthesisUtterance(parts[N.chunk]);
         const v = voice();
         if (v) { u.voice = v; u.lang = v.lang; } else u.lang = curLang() === 'en' ? 'en-US' : 'pt-BR';
@@ -1162,6 +1180,69 @@ export async function openReader(root, id, opts = {}) {
         return;
       }
     }
+    // ---- voz natural ----
+    // os próximos trechos, sem mexer na posição (para gerar o áudio antes da hora)
+    function upcoming(n) {
+      const out = [];
+      let b = N.b, s = N.s, c = N.chunk + 1;
+      while (out.length < n && b < blocks.length) {
+        if (S.skipNotes && blocks[b].t === 'n') { b++; s = 0; c = 0; continue; }
+        if (trOn && !showsTr(b)) break;
+        const sents = sentences(b);
+        if (s >= sents.length) { b++; s = 0; c = 0; continue; }
+        const parts = chunks(speechText(sents[s]));
+        if (c >= parts.length) { s++; c = 0; continue; }
+        out.push(parts[c]);
+        c++;
+      }
+      return out;
+    }
+    function natSpeak(text) {
+      const my = ++N.token;
+      const eng = getEngine(S.naturalVoice);
+      const advance = () => { if (my !== N.token || !N.playing) return; N.chunk++; speak(); };
+      const slow = setTimeout(() => { if (my === N.token && N.playing) toast('Preparando a voz natural…', 3000); }, 900);
+      eng.synth(text, S.rate, true).then((r) => {
+        clearTimeout(slow);
+        if (my !== N.token || !N.playing) return;
+        player.onended = advance;
+        player.onerror = () => natFail(my);
+        player.src = r.url;
+        player.play().then(() => { N.fails = 0; media('playing'); }).catch((err) => natFail(my, err));
+        for (const t of upcoming(3)) eng.synth(t, S.rate).catch(() => {});
+      }).catch((err) => { clearTimeout(slow); if (err?.canceled || my !== N.token) return; natFail(my, err); });
+    }
+    function natFail(my, err) {
+      if (my !== N.token || !N.playing) return;
+      console.warn('voz natural', err);
+      N.natBroken = true;
+      toast('A voz natural não funcionou agora. Seguindo com a voz do aparelho.', 4500);
+      speak();
+    }
+    // controles na tela de bloqueio e no fone Bluetooth (só com a voz natural, que toca como áudio)
+    function media(state) {
+      if (!('mediaSession' in navigator)) return;
+      const ci = chapterIdx[N.b];
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: ci >= 0 ? textOf(ci).slice(0, 80) : meta.title,
+          artist: meta.title,
+          album: 'Leitor',
+          artwork: meta.cover ? [{ src: meta.cover, sizes: '256x256', type: meta.cover.startsWith('data:image/png') ? 'image/png' : 'image/jpeg' }] : [],
+        });
+      } catch { /* sem suporte */ }
+      navigator.mediaSession.playbackState = state;
+      if (!N.mediaSet) {
+        N.mediaSet = true;
+        const on = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch { /* ação sem suporte */ } };
+        on('play', () => { if (!N.playing) play(N.b, N.s); });
+        on('pause', () => stop());
+        on('stop', () => stop());
+        on('nexttrack', () => skip(1));
+        on('previoustrack', () => skip(-1));
+      }
+    }
+
     // Tela escura: preta e travada, mas acesa (a voz não para). Dois toques para voltar.
     async function enterPocket() {
       if (N.pocketEl) return;
@@ -1185,11 +1266,17 @@ export async function openReader(root, id, opts = {}) {
       try { N.lock = await navigator.wakeLock.request('screen'); } catch { /* sem permissão */ }
     }
     function play(b, s) {
-      if (!('speechSynthesis' in window)) { toast('Este navegador não tem leitura em voz alta.'); return; }
+      if (!('speechSynthesis' in window) && !useNat()) { toast('Este navegador não tem leitura em voz alta.'); return; }
       if (!blocks.length) { toast('Não há texto para ler neste PDF.'); return; }
       N.b = b; N.s = s; N.chunk = 0; N.playing = true; N.fails = 0; N.detached = false;
       N.token++;
-      speechSynthesis.cancel();
+      window.speechSynthesis?.cancel();
+      player.pause();
+      if (useNat()) {
+        currentEngine()?.dropPending();
+        // destrava o áudio dentro do toque (o navegador exige um gesto para tocar som)
+        if (!N.unlocked) { N.unlocked = true; player.src = SILENCE; player.play().catch(() => {}); }
+      }
       app.classList.add('listening');
       lockScreen();
       ui();
@@ -1199,7 +1286,9 @@ export async function openReader(root, id, opts = {}) {
     function stop() {
       N.playing = false;
       N.token++;
-      speechSynthesis.cancel();
+      window.speechSynthesis?.cancel();
+      player.pause();
+      if (currentEngine()) { currentEngine().dropPending(); media('paused'); }
       N.lock?.release?.().catch(() => {});
       N.lock = null;
       ui();
@@ -1235,6 +1324,9 @@ export async function openReader(root, id, opts = {}) {
       close: () => { stop(); N.speaking?.classList.remove('speaking'); app.classList.remove('listening'); },
       relock: () => { if (N.playing && document.visibilityState === 'visible') lockScreen(); },
       isPlaying: () => N.playing,
+      natural: () => useNat(),
+      partsOf: (b) => (blocks[b].t === 'f' || (S.skipNotes && blocks[b].t === 'n') ? [] : sentences(b).flatMap((x) => chunks(speechText(x)))),
+      resetNatural: () => { N.natBroken = false; },
       restart: () => { if (N.playing) play(N.b, 0); },
       refollow: () => follow(),
       pocket: () => enterPocket(),
@@ -1256,11 +1348,14 @@ export async function openReader(root, id, opts = {}) {
       play,
       btn('Próxima frase', icon.next, () => narr.skip(1)),
       timer,
+      btn('Voz da narração', icon.voice, () => openVoiceSheet()),
       btn('Tela escura (a voz continua)', icon.moon, () => narr.pocket()),
       btn('Fechar narração', icon.close, () => narr.close()));
     return { el, play, rate, timer, back };
   }
   listenBtn.addEventListener('click', () => narr.startHere());
+  // voz natural escolhida: carrega o modelo em segundo plano, para a primeira frase sair rápido
+  setTimeout(() => { if (!disposed && narr.natural()) getEngine(S.naturalVoice); }, 1500);
   narr.ui();
   if ('speechSynthesis' in window) speechSynthesis.getVoices();
   const onVis = () => narr.relock();
@@ -1462,6 +1557,181 @@ export async function openReader(root, id, opts = {}) {
   }
 
   // ---------- ouvir com a tela apagada ----------
+  // ---------- audiolivro: capítulo em MP3 com a voz natural ----------
+  function chapterRanges() {
+    const top = [];
+    for (const e of tocEntries()) if (e.depth === 0 && !top.some((x) => x.b === e.b)) top.push(e);
+    top.sort((a, b) => a.b - b.b);
+    const out = top.map((e, i) => ({ title: e.title, from: e.b, to: top[i + 1]?.b ?? blocks.length }));
+    if (out.length && out[0].from > 0) out.unshift({ title: 'Início', from: 0, to: out[0].from });
+    const hasText = (r) => blocks.slice(r.from, r.to).some((x) => x.t !== 'f' && x.text.trim());
+    const list = out.filter(hasText);
+    return list.length ? list : [{ title: meta.title, from: 0, to: blocks.length }];
+  }
+
+  async function openAudiobook() {
+    const lang = (trOn ? 'pt' : model.lang || 'pt').toLowerCase();
+    if (!lang.startsWith('pt')) {
+      sheet('Audiolivro em MP3', h('p', { class: 'muted pad' }, 'O audiolivro usa a voz natural em português. Para um livro em inglês, ligue a tradução (botão 文A) antes.'));
+      return;
+    }
+    const have = await isDownloaded(S.naturalVoice);
+    if (!have) {
+      sheet('Audiolivro em MP3', h('div', { class: 'settings' },
+        h('p', {}, 'Para gerar o audiolivro, baixe antes uma voz natural (uma vez só, funciona sem internet).'),
+        h('button', { class: 'btn primary', onClick: () => { closeAllSheets(); openVoiceSheet(); } }, 'Escolher voz natural')));
+      return;
+    }
+    const ranges = chapterRanges();
+    const cur = Math.max(0, ranges.findIndex((r) => topBlock() >= r.from && topBlock() < r.to));
+    const charsOf = (r) => { let n = 0; for (let b = r.from; b < r.to; b++) if (blocks[b].t !== 'f') n += textOf(b).length; return n; };
+    const minutes = (n) => Math.max(1, Math.round(n / 850)); // ~850 caracteres por minuto de fala
+    const select = h('select', { class: 'text-input', 'aria-label': 'Capítulo' }, ranges.map((r, i) =>
+      h('option', { value: String(i), selected: i === cur }, `${r.title.slice(0, 60)} · ~${minutes(charsOf(r))} min`)));
+    const info = h('p', { class: 'muted' });
+    const bar = h('div', { class: 'bar-track wide', hidden: true }, h('div', { class: 'bar-fill', style: { width: '0%' } }));
+    const status = h('p', { class: 'muted', role: 'status' });
+    const result = h('div', { class: 'row-buttons' });
+    const go = h('button', { class: 'btn primary' }, 'Gerar MP3');
+    const cancel = h('button', { class: 'btn', hidden: true }, 'Cancelar');
+    const showInfo = () => {
+      const m = minutes(charsOf(ranges[+select.value]));
+      info.textContent = `Cerca de ${m} min de áudio (~${Math.max(1, Math.round(m * 0.48))} MB). A geração leva alguns minutos; deixe o app aberto.`;
+    };
+    select.addEventListener('change', showInfo);
+    showInfo();
+    let stopFlag = false;
+    cancel.onclick = () => { stopFlag = true; };
+    go.onclick = async () => {
+      const r = ranges[+select.value];
+      go.disabled = true; select.disabled = true; cancel.hidden = false; bar.hidden = false; stopFlag = false; result.replaceChildren();
+      let lock = null;
+      try { lock = await navigator.wakeLock?.request('screen'); } catch { /* sem permissão */ }
+      try {
+        if (trOn) { status.textContent = 'Traduzindo o capítulo…'; await ensureTranslated(r.from, r.to, trGen); }
+        const parts = [];
+        for (let b = r.from; b < r.to; b++) parts.push(...narr.partsOf(b));
+        const total = parts.reduce((n, t) => n + t.length, 0) || 1;
+        const eng = getEngine(S.naturalVoice);
+        await eng.ready;
+        const { Mp3Encoder } = await import('@breezystack/lamejs');
+        let enc = null, done = 0, secs = 0;
+        const out = [];
+        const t0 = Date.now();
+        for (const t of parts) {
+          if (stopFlag || disposed) throw Object.assign(new Error('cancelado'), { canceled: true });
+          const { pcm, sr } = await eng.synthRaw(t, 1);
+          enc ||= new Mp3Encoder(1, sr, 64);
+          const i16 = new Int16Array(pcm.length);
+          for (let i = 0; i < pcm.length; i++) i16[i] = Math.max(-1, Math.min(1, pcm[i])) * 0x7fff;
+          for (let i = 0; i < i16.length; i += 11520) { const m = enc.encodeBuffer(i16.subarray(i, i + 11520)); if (m.length) out.push(m); }
+          secs += pcm.length / sr;
+          done += t.length;
+          const f = done / total, left = ((Date.now() - t0) / f) * (1 - f) / 1000;
+          bar.firstChild.style.width = (f * 100).toFixed(1) + '%';
+          status.textContent = `Gerando… ${Math.round(f * 100)}% · faltam ~${left > 90 ? Math.round(left / 60) + ' min' : Math.max(1, Math.round(left)) + ' s'}`;
+        }
+        if (enc) { const m = enc.flush(); if (m.length) out.push(m); }
+        const safe = (x) => x.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+        const name = `${safe(meta.title)} - ${safe(r.title)}.mp3`;
+        const file = new File(out, name, { type: 'audio/mpeg' });
+        status.textContent = `Pronto: ${secs < 60 ? Math.round(secs) + ' s' : Math.round(secs / 60) + ' min'} de áudio, ${(file.size / 1e6).toFixed(1).replace('.', ',')} MB.`;
+        const save = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); };
+        const canShare = !!navigator.canShare?.({ files: [file] });
+        result.replaceChildren(...[
+          canShare ? h('button', { class: 'btn primary', onClick: () => navigator.share({ files: [file], title: name }).catch(() => {}) }, 'Compartilhar') : null,
+          h('button', { class: 'btn' + (canShare ? '' : ' primary'), onClick: save }, 'Baixar MP3'),
+        ].filter(Boolean));
+      } catch (err) {
+        status.textContent = err?.canceled ? 'Geração cancelada.' : 'Não consegui gerar o áudio. Tente de novo.';
+        if (!err?.canceled) console.warn('audiolivro', err);
+      } finally {
+        lock?.release?.().catch(() => {});
+        go.disabled = false; select.disabled = false; cancel.hidden = true;
+      }
+    };
+    sheet('Audiolivro em MP3', h('div', { class: 'settings' },
+      h('p', {}, `Gera um arquivo de áudio do capítulo com a voz natural (${NATURAL_VOICES[S.naturalVoice]?.label || 'Cadu'}), para ouvir em qualquer aplicativo, no carro ou sem o Leitor aberto.`),
+      select, info, h('div', { class: 'row-buttons' }, go, cancel), bar, status, result));
+  }
+
+  // escolher entre a voz do aparelho e as vozes naturais (baixadas uma vez, funcionam offline)
+  async function openVoiceSheet() {
+    const sizes = await voiceSizes();
+    const mb = (n) => Math.round((n || 63e6) / 1e6) + ' MB';
+    const body = h('div', { class: 'settings voice-sheet' });
+    let ctrl = null;
+    const choose = (engine, voice) => {
+      S.voiceEngine = engine;
+      if (voice) S.naturalVoice = voice;
+      saveSettings(S);
+      narr.resetNatural();
+      refreshNatural().then(() => { if (narr.isPlaying()) narr.restart(); });
+      draw();
+    };
+    const sample = async (name, btn) => {
+      btn.disabled = true;
+      btn.textContent = 'Gerando…';
+      try {
+        const r = await getEngine(name).synth('Olá! Esta é a voz natural do Leitor. Ela funciona sem internet, direto no seu celular.', S.rate, true);
+        const a = new Audio(r.url);
+        await a.play();
+        btn.textContent = 'Tocando…';
+        a.onended = () => { btn.disabled = false; btn.textContent = 'Ouvir exemplo'; };
+      } catch { btn.disabled = false; btn.textContent = 'Ouvir exemplo'; toast('Não consegui gerar o exemplo.'); }
+    };
+    async function draw() {
+      const rows = [];
+      const sys = S.voiceEngine !== 'natural';
+      rows.push(h('button', { class: 'voice-opt' + (sys ? ' on' : ''), 'aria-pressed': String(sys), onClick: () => choose('system') },
+        h('span', { class: 'voice-name' }, 'Voz do aparelho'),
+        h('span', { class: 'muted' }, 'A voz instalada no Android. Não ocupa espaço.')));
+      for (const [name, v] of Object.entries(NATURAL_VOICES)) {
+        const have = await isDownloaded(name);
+        const on = !sys && S.naturalVoice === name && have;
+        const actions = h('div', { class: 'voice-actions' });
+        if (have) {
+          const ex = h('button', { class: 'btn', onClick: (e) => { e.stopPropagation(); sample(name, ex); } }, 'Ouvir exemplo');
+          actions.append(ex, h('button', { class: 'btn', onClick: async (e) => {
+            e.stopPropagation();
+            await removeVoice(name);
+            if (S.naturalVoice === name && S.voiceEngine === 'natural') S.voiceEngine = 'system';
+            saveSettings(S); refreshNatural(); draw();
+          } }, 'Remover'));
+        } else {
+          const bar = h('div', { class: 'bar-track', hidden: true }, h('div', { class: 'bar-fill', style: { width: '0%' } }));
+          const dl = h('button', { class: 'btn primary', onClick: async (e) => {
+            e.stopPropagation();
+            dl.disabled = true; bar.hidden = false;
+            ctrl = new AbortController();
+            try {
+              await downloadVoice(name, (got, total) => {
+                bar.firstChild.style.width = (total ? (got / total) * 100 : 0) + '%';
+                dl.textContent = `Baixando… ${Math.round(got / 1e6)} de ${mb(total)}`;
+              }, ctrl.signal);
+              toast(`Voz ${v.label} pronta`);
+              choose('natural', name);
+            } catch (err) {
+              if (err?.name !== 'AbortError') toast('Não consegui baixar a voz. Confira a internet e o espaço livre.', 4500);
+              draw();
+            }
+          } }, `Baixar (${mb(sizes[name]?.bytes)})`);
+          actions.append(dl, bar);
+        }
+        rows.push(h('div', { class: 'voice-opt' + (on ? ' on' : ''), role: 'button', tabindex: '0', 'aria-pressed': String(on),
+          onClick: () => { if (have) choose('natural', name); } },
+          h('span', { class: 'voice-name' }, `${v.label} · voz natural`),
+          h('span', { class: 'muted' }, `${v.desc}. Gerada no celular, sem internet${have ? '' : ' depois de baixada'}.`),
+          actions));
+      }
+      body.replaceChildren(...rows,
+        h('p', { class: 'muted' }, 'As vozes naturais são mais agradáveis para ouvir por muito tempo e mostram os controles na tela de bloqueio e no fone Bluetooth. Livros em inglês sem tradução continuam com a voz do aparelho.'),
+        h('p', { class: 'muted small' }, 'Vozes Piper (dados CC0). Conversão de texto em fonemas pelo espeak-ng (GPL-3.0).'));
+    }
+    await draw();
+    sheet('Voz da narração', body); // o download continua mesmo se o painel for fechado
+  }
+
   function openVoiceHelp() {
     const close = sheet('Ouvir com a tela apagada', h('div', { class: 'settings help' },
       h('p', {}, 'Para economizar bateria, o Android costuma pausar a voz quando a tela apaga. Há dois jeitos de evitar isso:'),
@@ -1506,6 +1776,7 @@ export async function openReader(root, id, opts = {}) {
   return () => {
     if (saveTimer) savePosNow();
     tracker.stop();
+    disposeEngine();
     if (trSaveTimer) { clearTimeout(trSaveTimer); setTranslation(id, tr); }
     disposed = true;
     engine?.destroy?.();

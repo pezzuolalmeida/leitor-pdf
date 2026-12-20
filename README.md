@@ -23,6 +23,8 @@ App de leitura de PDFs para Android, instalável pelo navegador (PWA).
 - **Acessibilidade de leitura**: fonte para dislexia (OpenDyslexic), fonte legível (Atkinson Hyperlegible), espaço entre letras e tema de alto contraste.
 - **Ouvir**: leitura em voz alta com as vozes do Android, destacando a frase lida e virando as páginas sozinha. Tem velocidade, timer e pula chamadas de nota e links.
 - **Destaques coloridos e notas** (amarelo, verde, azul, rosa, com filtro por cor): toque e segure uma frase. Exporte tudo, organizado por livro e capítulo, para Notion, Obsidian, Google Docs ou e-mail (.md).
+- **Voz natural offline em português**: vozes Piper (Cadu e Faber) geradas no próprio celular, sem internet depois de baixadas (63 MB cada). Velocidade sem distorcer a voz, próximas frases preparadas antes da hora e controles na tela de bloqueio e no fone Bluetooth.
+- **Audiolivro em MP3**: transforma um capítulo em arquivo de áudio com a voz natural, para ouvir em qualquer aplicativo ou no carro.
 - **Tela escura enquanto ouve**: a tela fica preta (gasta pouca bateria) e a voz não para; e um guia para liberar o app na bateria do Android.
 - **Ouvir e folhear ao mesmo tempo**: se você virar a página durante a narração, a voz continua e um botão leva de volta a ela.
 - **Sumário**, pelo índice do PDF ou pelos títulos encontrados.
@@ -56,5 +58,9 @@ Tudo roda no próprio aparelho, com tecnologia aberta: sem servidor, sem conta e
 - [Bergamot / Firefox Translations](https://github.com/mozilla/firefox-translations-models) (MPL-2.0): tradução offline inglês→português.
 - [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0): reconhecimento de texto (OCR).
 - [Wiktionary](https://www.wiktionary.org/) (CC BY-SA): definições do dicionário.
+- [Piper](https://github.com/OHF-voice/piper1-gpl): vozes pt_BR [Cadu e Faber](https://huggingface.co/rhasspy/piper-voices) (dados de treino CC0) e as regras de conversão em fonemas.
+- [onnxruntime-web](https://github.com/microsoft/onnxruntime) (MIT): roda o modelo de voz no navegador.
+- [espeak-ng](https://github.com/espeak-ng/espeak-ng) (GPL-3.0-or-later): conversão de texto em fonemas para a voz natural, compilado para WebAssembly com só os dados do português. Fonte, revisão e como recompilar em `vendor/espeak-pt`.
+- [LAME / lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0, via @breezystack/lamejs): codificação do audiolivro em MP3, carregada como módulo separado.
 - [fflate](https://github.com/101arrowz/fflate) (MIT): leitura dos arquivos EPUB.
 - Fontes [Literata](https://github.com/googlefonts/literata), [Inter](https://github.com/rsms/inter), [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/) e [OpenDyslexic](https://opendyslexic.org/) (OFL-1.1).
